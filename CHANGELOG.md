@@ -14,11 +14,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - 桥接器依赖使用 ONNX Runtime 1.32.0，用于本地语音推理（[#11](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/11)）。
 - 桥接器原生扩展使用 `base64` 0.23.1，解码豆包语音合成返回的音频（[#12](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/12)）。
+- 插件依赖的 `@deepseek-ai/schemastery` 解析到 3.19.0，与宿主内置版本一致。
 
 ### Changed
 
 - The bridge uses ONNX Runtime 1.32.0 for local speech inference ([#11](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/11)).
 - The bridge's native extension uses `base64` 0.23.1 to decode audio returned by Doubao text-to-speech ([#12](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/12)).
+- The plugin's `@deepseek-ai/schemastery` dependency resolves to 3.19.0, matching the version bundled with the host.
 
 ## [1.1.0] - 2026-11-25
 
