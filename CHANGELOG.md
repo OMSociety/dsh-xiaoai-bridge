@@ -8,6 +8,18 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### 变更
+
+- 桥接器依赖使用 ONNX Runtime 1.32.0，用于本地语音推理（[#11](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/11)）。
+- 桥接器原生扩展使用 `base64` 0.23.1，解码豆包语音合成返回的音频（[#12](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/12)）。
+
+### Changed
+
+- The bridge uses ONNX Runtime 1.32.0 for local speech inference ([#11](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/11)).
+- The bridge's native extension uses `base64` 0.23.1 to decode audio returned by Doubao text-to-speech ([#12](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/12)).
+
 ## [1.1.0] - 2026-11-25
 
 ### 安全
