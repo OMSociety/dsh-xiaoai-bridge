@@ -24,7 +24,7 @@ reqwest = { version = "0.13", default-features = false, features = ["stream", "r
 tokio-util = { version = "0.7", features = ["io"] }
 tokio-stream = "0.1"
 symphonia = { version = "0.5", features = ["mp3", "ogg", "vorbis", "pcm", "wav"] }
-base64 = "0.22"
+base64 = "0.23"
 
 # Opus codec (statically linked)
 audiopus_sys = { version = "0.2", features = ["static"] }
