@@ -6,6 +6,15 @@
  * `GET /plugin/xiaoai/health`. Run: node plugin-smoke.mjs
  */
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import assert from 'node:assert/strict';
+
+// The smoke test exercises data/wipe. Never use the caller's plugin data.
+const smokeHome = mkdtempSync(join(tmpdir(), 'xiaoai-smoke-'));
+process.env.DSH_HOME = smokeHome;
+process.once('exit', () => rmSync(smokeHome, { recursive: true, force: true }));
 
 const PLUGIN = new URL('../lib/index.js', import.meta.url).href;
 const recorded = { skills: [], tools: [], routes: [], logs: [], effects: 0, injected: null };
@@ -123,6 +132,7 @@ async function call(method, url, headers, body) {
 }
 
 const health = await call('GET', '/plugin/xiaoai/health');
+assert.equal(resolve(health.body.health.paths.dataDir), join(smokeHome, 'xiaoai-bridge'));
 console.log('--- GET /plugin/xiaoai/health ---');
 console.log('status =', health.status, '| ok =', health.body.ok, '| plugin =', health.body.plugin, '| version =', health.body.version);
 console.log('health.enabled =', health.body.health.enabled, '| wakeKeywords =', JSON.stringify(health.body.health.wakeKeywords));
