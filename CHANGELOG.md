@@ -8,7 +8,7 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-13
 
 ### 更新说明
 
@@ -19,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - 模型目录加载失败时显示错误并提供重试，不再显示为空列表。
 - 桥接器依赖使用 ONNX Runtime 1.32.0，用于本地语音推理（[#11](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/11)）。
 - 桥接器原生扩展使用 `base64` 0.23.1，解码豆包语音合成返回的音频（[#12](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/12)）。
-- 插件依赖的 `@deepseek-ai/schemastery` 解析到 3.19.0，与宿主内置版本一致。
+- 插件开发环境的锁文件将 `@deepseek-ai/schemastery` 固定为 3.19.0。
 - npm 包不再附带开发检查脚本、桥接器测试和仓库维护指南。运行和构建桥接器所需的源码、资源及锁文件仍随包提供。
 
 ### 修复
@@ -37,7 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A failed model catalog request now shows an error and a retry action instead of an empty list.
 - The bridge uses ONNX Runtime 1.32.0 for local speech inference ([#11](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/11)).
 - The bridge's native extension uses `base64` 0.23.1 to decode audio returned by Doubao text-to-speech ([#12](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/12)).
-- The plugin's `@deepseek-ai/schemastery` dependency resolves to 3.19.0, matching the version bundled with the host.
+- The development lockfile pins `@deepseek-ai/schemastery` to 3.19.0.
 - The npm package no longer includes development checks, bridge tests, or repository maintenance guides. It still ships the source, assets, and lockfiles needed to run and build the bridge.
 
 ### Fixed
