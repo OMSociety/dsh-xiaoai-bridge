@@ -10,11 +10,13 @@
 | pnpm | 装依赖用（`@deepseek-ai/schemastery`） |
 | Python | 3.12（`bridge/` 里的 `.venv` 由 `uv sync` 生成） |
 | uv | 建桥接器虚拟环境；`uv sync` 会现场编译 Rust 扩展，需要 Rust 工具链 |
-| DSH | `0.2.x` 插件线；用 `dsh plugin --profile <profile> add <仓库路径>` 装载 |
+| DSH | `0.3.0-rc.1`；用 `dsh plugin --profile <profile> add <仓库路径>` 装载 |
 
 模型包（VAD / KWS / ASR，约 470 MB）不随仓库走，按 [README 的安装方式](README.md#安装方式)下载到 `bridge/core/models/`。
 
 ## 改动之后要跑什么
+
+在源码仓库根目录开始执行。npm 安装包不含开发检查脚本、桥接器测试和维护指南。
 
 ```powershell
 # 一次跑完九个（聚合入口，等价于下面逐条跑；汇总按 通过 / 跳过 / 未通过 分开报数，只有未通过才整体非 0）
@@ -29,6 +31,8 @@ node scripts\check-speak.mjs       # 播报纪律与工具
 node scripts\check-diagnostics.mjs # 错误库与失败分类
 node scripts\check-http.mjs        # HTTP 层（鉴权、体积上限、同源、路由）
 node scripts\check-cleanup.mjs     # 数据目录切分与端口探测
+
+npm run check:pack                 # 独立检查 npm 包的必需文件和排除项
 
 Set-Location bridge
 .\.venv\Scripts\python.exe -m pytest -q
@@ -48,16 +52,22 @@ node tools\changelog-check.mjs  # 版本标题日期、中英文类别与条目 
 ## 代码放在哪
 
 ```
-lib/index.js        插件入口：设置卡片、生命周期、session/event 转发
-lib/process.js      子进程托管：启动、停止、日志、看门狗、渲染配置
+lib/index.js        插件入口：宿主服务装配、会话事件转发
+lib/bridge-lifecycle.js  串行处理启动、停止、重启及按需启动
+lib/process.js      子进程托管：启动、停止、日志、看门狗、环境变量
+lib/render-config.js 设置项 → 渲染出的 config.py
 lib/tools.js        xiaoai_speak 工具
 lib/auto-speak.js   播报纪律（谁在什么时候出声）
 lib/bridge.js       桥接器 HTTP 客户端与失败分类
 lib/diagnostics.js  错误库
+lib/session.js      设备与会话绑定
+lib/speech-log.js   播报留痕
+lib/cleanup.js      数据目录切分与卸载
 lib/client.js       设置页与运行状态卡（客户端 bundle）
 skills/xiaoai-speak/  模型用的技能
+cordis.patch.yml    bundle 声明（插件本体 + 「小爱模式」预设）
 bridge/             Python 桥接器（DSH 后端在 core/dsh*.py）
-scripts/            自检脚本（九个 check-*.mjs + 聚合入口 check-all.mjs + 共用的前置判定 prereq.mjs）
+scripts/            九项离线检查、聚合入口 check-all.mjs、前置判定 prereq.mjs 和发布清单检查 check-pack.mjs
 tools/              维护期工具（文档与 CHANGELOG 检查、宿主侧冒烟、设置页大纲；见 tools/README.md）
 ```
 

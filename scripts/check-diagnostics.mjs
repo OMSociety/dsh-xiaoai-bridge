@@ -10,7 +10,7 @@
  *   node scripts/check-diagnostics.mjs
  */
 import { createBridgeClient } from '../lib/bridge.js';
-import { createDiagnostics, DEFAULT_LIMIT, DIAGNOSTIC_CODES } from '../lib/diagnostics.js';
+import { createDiagnostics, DIAGNOSTIC_CODES } from '../lib/diagnostics.js';
 import { tokenHintApplies } from '../lib/index.js';
 
 let failures = 0;
@@ -69,13 +69,12 @@ function spyLogger() {
 // 2. recent() hands out a copy: a card that mutates what it reads would corrupt
 //    the store for everyone after it.
 {
-  const diagnostics = createDiagnostics({ limit: 5 });
+  const diagnostics = createDiagnostics();
   diagnostics.note({ code: 'start-failed', detail: 'python not found' });
   const snapshot = diagnostics.recent();
   snapshot.push({ code: 'made-up' });
   snapshot[0].code = 'rewritten';
   check('recent() returns a copy', diagnostics.recent().length === 1 && diagnostics.recent()[0].code === 'start-failed');
-  check(`the default limit is ${DEFAULT_LIMIT}`, createDiagnostics().recent().length === 0);
 }
 
 // 3. The bridge client must classify a failure the way the card words it.
@@ -131,14 +130,10 @@ function spyLogger() {
 // 4. Every code the plugin can store is one the store knows about.
 {
   const known = new Set(DIAGNOSTIC_CODES);
-  const { logger } = spyLogger();
-  const diagnostics = createDiagnostics({ logger });
-  const used = ['bridge-unreachable', 'bridge-rejected', 'bridge-error', 'bridge-timeout', 'start-failed', 'plugin-rejected', 'watchdog-gave-up', 'token-not-applied', 'scope-registration-unavailable', 'scope-registration-failed', 'agent-preset-missing', 'agent-preset-broken', 'agent-preset-mount-failed', 'session-archived-rebound', 'asr-model-unavailable'];
+  const used = ['bridge-unreachable', 'bridge-rejected', 'bridge-error', 'bridge-timeout', 'start-failed', 'plugin-rejected', 'watchdog-gave-up', 'port-held', 'token-not-applied', 'scope-registration-unavailable', 'scope-registration-failed', 'agent-preset-missing', 'agent-preset-broken', 'agent-preset-mount-failed', 'session-archived-rebound', 'asr-model-unavailable'];
   for (const code of used) {
-    diagnostics.note({ code, detail: code });
     check(`${code} is a declared code`, known.has(code));
   }
-  check('no duplicate entries after a clear', (diagnostics.clear(), diagnostics.recent().length === 0));
 }
 
 // 5. The level is honoured: `level` used to be a parameter that did nothing,

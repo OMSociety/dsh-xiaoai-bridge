@@ -35,11 +35,8 @@
     "locale/",
     "cordis.patch.yml",
     "bridge/",
-    "scripts/",
     "README.md",
     "CHANGELOG.md",
-    "CONTRIBUTING.md",
-    "AGENTS.md",
     "DISCLAIMER.md",
     "LICENSE"
   ],

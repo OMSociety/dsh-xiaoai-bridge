@@ -21,7 +21,6 @@
     <a href="#配置项说明">配置项说明</a> •
     <a href="#数据放在哪">数据放在哪</a> •
     <a href="#排错">排错</a> •
-    <a href="#开发">开发</a> •
     <a href="#许可证与作者">许可证与作者</a>
   </p>
 </div>
@@ -57,7 +56,7 @@
 
 ### 主动说话
 
-`xiaoai_speak` 让 agent 不等人问就先开口：任务跑完了、提醒到点了、你要求把某段原文逐字念出来。桥接器没在跑时工具会顺手把它拉起来（「随插件启动桥接器」开着时），再等一会儿（最长约 12 秒）。音箱发起的会话里，工具与技能只注册在这台设备的会话作用域内；打开「任何会话都能让小爱说话」后注册回全局，桌面会话也能用。
+`xiaoai_speak` 让 Agent 不等人问就先开口：任务跑完了、提醒到点了，或你要求把某段原文逐字念出来。桥接器没在跑时，工具会尝试启动它（需开启「随插件启动桥接器」），再等一会儿（最长约 12 秒）。工具和技能默认只对音箱会话开放。打开「任何会话都能让小爱说话」后，桌面和网页会话也能用；关掉后，正在运行的音箱会话仍能用。
 
 ### 进程托管与看门狗
 
@@ -115,6 +114,7 @@ flowchart LR
 
 | 需要 | 版本 / 说明 |
 | --- | --- |
+| DeepSeek Harness | 当前源码仅支持 `0.3.0-rc.1` |
 | Node | 20 或更新 |
 | pnpm | 装插件依赖用（只有一个运行依赖 `@deepseek-ai/schemastery`） |
 | Python | 3.12 |
@@ -181,8 +181,8 @@ dsh plugin --profile <profile> add "dsh-xiaoai-bridge"
 | `xiaoai_speak` | 让音箱念出一段文字 | `text`（必填）：要念的原话，逐字念 |
 
 - 音箱发起的对话本来就会把回复正文念出来（念之前先做一次口语化润色），所以模型通常不用调它：直接写回复正文就行。只有要逐字念出的原文（口令、验证码）、提醒与通知、任务完成的结论，或者用户明确要求出声时才调。
-- 一轮只念一次：同一轮里第二次调用会被忽略；这一轮已经调过工具时，回复正文不会再被念一遍。
-- 调用在把播放交给音箱之后立刻返回（桥接器的同步播放路径在这台设备上不可靠，插件一律用异步）。
+- 桥接器受理后工具就返回，音箱在后台播放。音箱会话同一轮只念一次：重复调用会正常返回忽略说明，回复正文也不会再念一遍。
+- 参数无效、插件或本地 API 已关闭、会话无权播报、桥接器请求失败时，DSH 会标记工具调用失败并显示原因。明确未送达或被拒收时，本轮仍可播报；提示「结果未知」时，音箱可能已经收到请求，请勿重复播报。
 - `text` 会被逐字念出来，别放 Markdown、代码块、列表和 URL。
 - 默认只在音箱发起的会话里可用；打开「任何会话都能让小爱说话」后，桌面与网页会话也能调它。
 - 桥接器没在跑时工具会顺手拉起它（「随插件启动桥接器」开着时），并等它起来（最长约 12 秒）。
@@ -204,7 +204,7 @@ dsh plugin --profile <profile> add "dsh-xiaoai-bridge"
 | --- | --- | --- |
 | 渲染出的 `<数据目录>/config.py` | 唤醒词、对话保持时长、连续对话、退出词、唤醒应答、退出应答、兜底播报文本、会话键、设备名、语音合成方式、豆包 App ID 与音色/音频格式/流式/语速、语音识别后端、行动准则与语音消息附加提示 | 写盘即热重载：桥接器每秒轮询它的 mtime，一般 1 秒内生效 |
 | 桥接器子进程的环境变量 | 日志级别、静默启动、本地 API 服务的开关与监听地址/端口、音箱名称与音箱地址、音箱连接鉴权（开着时写 `DSH_XIAOAI_TOKEN`），以及两枚凭据 | 进程启动时快照：改完要重启桥接器（设置页只重渲染配置，不会替你重启） |
-| 只影响插件自己的会话 | 会话工作区、Agent 预设、任何会话都能让小爱说话、播报与回复器那一组 | 新会话按新值组建；已经在跑的会话保留它启动时的预设与路由 |
+| 插件运行时 | 会话工作区、Agent 预设、任何会话都能让小爱说话、播报与回复器那一组 | 「任何会话都能让小爱说话」保存后生效。正在运行的音箱 Agent 保留启动时的预设与路由；恢复会话时，新 Agent 会重新挂载预设。 |
 
 渲染出的 `config.py` 是**覆盖层**，不是模板：它把仓库里的 `bridge/config.py` 当模块加载，然后只覆盖上面那几个键。文本框留空表示这一项不写，桥接器继续用自己的默认值（而不是写一个空值进去）。插件还故意不碰这些键：`dsh.rule_prompt`（自动播放与连续对话用的那条约束）、`openai.*`、`asr.doubao.*`，以及 `vad` / `kws` / `audio_input` / `xiaoai` 这些段——要调就直接改仓库里的 `bridge/config.py`，改完同样会被热重载，见[音箱侧的调参](#音箱侧的调参)。
 
@@ -225,7 +225,7 @@ dsh plugin --profile <profile> add "dsh-xiaoai-bridge"
 
 | 配置项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| **启用插件** `enabled` | 布尔 | 开 | 总开关。关掉后插件不再注册工具与技能，桥接器以 `DSH_ENABLE=0` 启动（`xiaoai_speak` 会直接回「插件已在设置中禁用」）。 |
+| **启用插件** `enabled` | 布尔 | 开 | 关掉后桥接器以 `DSH_ENABLE=0` 启动，调用 `xiaoai_speak` 会报错「插件已在设置中禁用」。 |
 | **音箱名称** `deviceName` | 文本 | `小爱音箱` | 显示用的名字，会出现在会话标题里，同时作为 `XIAOAI_DEVICE_NAME` 传给桥接器。它不参与设备绑定：设备键只看音箱地址，改它不会换会话。 |
 | **音箱地址** `deviceHost` | 文本 | `192.168.1.191` | 音箱在局域网里的地址，作为 `XIAOAI_DEVICE_HOST` 传给桥接器，插件按它区分设备、决定这条语音进哪个会话。它不是插件去拨号的地址（是设备自己连 4399），填错的表现是语音落到别的设备键、会话归属错乱，而不是连不上音箱。 |
 | **音箱连接鉴权** `speakerAuth` | 开关 | 开 | `4399` 是设备拨进来的音频通道，开着时要求客户端带上与「本地 API 服务」里「访问令牌凭据名」同一枚令牌，否则握手被拒（桥接器日志报 401）。多数音箱上跑的官方客户端不带请求头，把设备侧 `/data/open-xiaoai/server.txt` 写成 `ws://<电脑 IP>:4399?token=<令牌>` 就行；coderzc 那个 fork 也可以在设备上加 `OPEN_XIAOAI_TOKEN`。**改完要重启桥接器**（它在子进程启动时快照）。关掉它等于允许同一局域网里任何主机往音箱注音、触发「已连接」并顶掉正在用的音箱槽位——只有设备实在带不了令牌时才关。 |
@@ -311,7 +311,7 @@ dsh plugin --profile <profile> add "dsh-xiaoai-bridge"
 
 | 配置项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| **启用本地 API 服务** `apiServerEnabled` | 布尔 | 开 | 关掉后桥接器不提供 API，`xiaoai_speak` 会直接回「桥接器 API Server 已在设置中关闭」。 |
+| **启用本地 API 服务** `apiServerEnabled` | 布尔 | 开 | 关掉后桥接器不提供 API，调用 `xiaoai_speak` 会报错「桥接器 API Server 已在设置中关闭」。 |
 | **监听地址** `apiServerHost` | 文本 | `127.0.0.1` | 托管 API 使用本机回环地址。远端独立实例的 HTTPS 配对及专用凭据配置见[语音 API 接入说明](bridge/docs/openxiaoai-voice-api.md)。 |
 | **监听端口** `apiServerPort` | 整数 1-65535 | `9092` | API Server 的端口。 |
 | **访问令牌凭据名** `apiServerTokenCredential` | 文本（标识符） | `XIAOAI_API_TOKEN` | 存放访问令牌的 DSH 凭据名，不是令牌本身。插件用它给 `/asr` 做 bearer 门禁，并把它交给桥接器。**改完要重启桥接器**，环境变量在进程启动时快照。 |
@@ -322,7 +322,7 @@ dsh plugin --profile <profile> add "dsh-xiaoai-bridge"
 
 设置页以宿主已保存值填表，只提交手工修改的字段。保存时若版本冲突，会载入其他字段的最新值；同一字段由两方同时修改时，选择「保留我的修改」或「采用已保存值」再保存。
 
-管理请求先过同源检查，再由宿主证明所有者身份。0.2.2-rc.5 只接受已认证且与宿主浏览器 owner 为同一对象的 peer；API peer 及无法证明身份的调用返回 403。0.2.3-alpha.2 使用宿主传给路由的 owner peer。机器回调 `POST /asr` 独立校验插件 bearer；未配置返回 503，令牌不符返回 401。审批提示只念固定文字，决定由宿主处理。
+管理请求须通过宿主认证和同源检查。插件只接受宿主确认的所有者（`owner`），缺少所有者身份时返回 403。桥接器的 `GET /ready` 和 `POST /asr` 独立校验插件令牌；未配置返回 503，令牌不符返回 401。审批提示只念固定文字，决定由宿主处理。
 
 ### 最小可用配置
 
@@ -414,7 +414,7 @@ DSH 退出、插件重载与 `dsh plugin remove` 跑的是同一套清理，它�
 
 ### 音箱侧的调参
 
-下面这些键在桥接器的模板 `bridge/config.py` 里，插件不渲染它们。要改就直接改那份模板（渲染产物把它当模块加载，改完 1 秒内热重载），改动前先看 [AGENTS.md](AGENTS.md) 的「桥接器（bridge/）」一节：
+下面这些键在桥接器的模板 `bridge/config.py` 里，插件不渲染它们。要改就直接改那份模板（渲染产物把它当模块加载，改完 1 秒内热重载），改动前先看[桥接器运行与配置参考](https://github.com/OMSociety/dsh-xiaoai-bridge/blob/main/docs/agents/bridge.md)：
 
 - 唤醒词不灵：换更好识别的词；`kws.keywords_threshold`（默认 0.2）调低会更灵敏；启动后模型加载要几十秒。
 - 话没说完就被抢答：调大 `vad.min_silence_duration`（默认 500 毫秒，可以先试 1000）。
@@ -429,52 +429,6 @@ dsh plugin --profile <profile> remove dsh-xiaoai-bridge
 
 插件会先停掉桥接器子进程，再删掉可以重建的文件；`bridge.log`、`spoken.jsonl`、`devices.json`、`device.json` 会留在数据目录里，想一起清掉就按[数据放在哪](#数据放在哪)那一节的说明处理。
 
-## 开发
-
-```powershell
-# 插件侧（仓库根）：九个离线检查，汇总打印 通过 / 跳过 / 未通过；只有未通过才非 0。
-# 没建 bridge/.venv、没下模型包时相关项记为跳过并打印补救命令（补齐后应无跳过项）。
-npm run check
-
-# 也可以逐条跑
-node scripts\check-client.mjs      # 客户端 bundle
-node scripts\check-config.mjs      # 配置渲染
-node scripts\check-keywords.mjs    # 唤醒词 / 退出词
-node scripts\check-session.mjs     # 会话与设备路由
-node scripts\check-supervisor.mjs  # 进程托管与看门狗
-node scripts\check-speak.mjs       # 播报纪律与工具
-node scripts\check-diagnostics.mjs # 错误库与失败分类
-node scripts\check-http.mjs        # HTTP 层（鉴权、体积上限、同源、路由）
-node scripts\check-cleanup.mjs     # 数据目录切分与端口探测
-
-# 桥接器侧
-Set-Location bridge
-.\.venv\Scripts\python.exe -m pytest -q
-```
-
-代码放在哪：
-
-```
-lib/index.js         插件入口：宿主服务装配、会话事件转发
-lib/bridge-lifecycle.js  串行处理启动、停止、重启及按需启动
-lib/process.js       子进程托管：启动、停止、日志、看门狗、环境变量
-lib/render-config.js 设置项 → 渲染出的 config.py
-lib/tools.js         xiaoai_speak 工具
-lib/auto-speak.js    播报纪律（谁在什么时候出声）
-lib/bridge.js        桥接器 HTTP 客户端与失败分类
-lib/diagnostics.js   错误库
-lib/session.js       设备与会话绑定
-lib/speech-log.js    播报留痕
-lib/cleanup.js       数据目录切分与卸载
-lib/client.js        设置页与运行状态卡
-skills/xiaoai-speak/ 模型用的技能
-cordis.patch.yml     bundle 声明（插件本体 + 「小爱模式」预设）
-bridge/              Python 桥接器（DSH 后端在 core/dsh*.py）
-scripts/             自检脚本（九个 check-*.mjs 与聚合入口）
-```
-
-动了插件行为就补对应的 checker，动了桥接器就补 `bridge/tests/`；`npm run check` 与 pytest 全绿是提交前的底线。环境、约定与与上游的关系见 [CONTRIBUTING.md](CONTRIBUTING.md)，给编码 agent 的硬规则见 [AGENTS.md](AGENTS.md)。
-
 ## 更新日志
 
 逐条变更记在 [CHANGELOG.md](CHANGELOG.md)。
@@ -482,6 +436,7 @@ scripts/             自检脚本（九个 check-*.mjs 与聚合入口）
 ## 支持与致谢
 
 - 问题与需求走 [Issues](https://github.com/OMSociety/dsh-xiaoai-bridge/issues)，改动走 PR；顺手点个 Star 也行。
+- 开发检查脚本和桥接器测试只在源码仓库中提供。参与开发请看[贡献指南](https://github.com/OMSociety/dsh-xiaoai-bridge/blob/main/CONTRIBUTING.md)和[维护规范](https://github.com/OMSociety/dsh-xiaoai-bridge/blob/main/AGENTS.md)。
 - 桥接器的源码来自 [coderzc/open-xiaoai-bridge](https://github.com/coderzc/open-xiaoai-bridge)（MIT），它受 [Open-XiaoAI](https://github.com/idootop/open-xiaoai) 启发；刷机与客户端补丁都在上游：
   - 刷机教程：https://github.com/idootop/open-xiaoai/blob/main/docs/flash.md
   - Client 端安装：https://github.com/idootop/open-xiaoai/blob/main/packages/client-rust/README.md

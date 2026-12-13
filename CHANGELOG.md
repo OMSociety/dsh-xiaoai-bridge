@@ -10,17 +10,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### 更新说明
+
+- 本版本以 DSH `0.3.0-rc.1` 为基线，不再支持旧版 DSH。管理接口依赖宿主 WebServer 提供的所有者身份，设置页通过 `remote.models.catalog()` 获取模型列表。
+
 ### 变更
 
+- 模型目录加载失败时显示错误并提供重试，不再显示为空列表。
 - 桥接器依赖使用 ONNX Runtime 1.32.0，用于本地语音推理（[#11](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/11)）。
 - 桥接器原生扩展使用 `base64` 0.23.1，解码豆包语音合成返回的音频（[#12](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/12)）。
 - 插件依赖的 `@deepseek-ai/schemastery` 解析到 3.19.0，与宿主内置版本一致。
+- npm 包不再附带开发检查脚本、桥接器测试和仓库维护指南。运行和构建桥接器所需的源码、资源及锁文件仍随包提供。
+
+### 修复
+
+- 音箱会话可正常使用 `xiaoai_speak` 和配套技能。恢复同一会话时，新 Agent 会重新挂载预设；Agent 释放后，健康检查不再将其计入活动作用域。
+- `xiaoai_speak` 遇到参数、设置、权限或播报错误时向 DSH 报告失败并保留原因。同轮重复调用仍正常返回忽略说明，回执不明时不重播。
+- 首次加载插件或保存设置时会自动创建数据目录。即使关闭自动启动，也能在启动桥接器前生成 `config.py`。
+
+### Upgrade Notes
+
+- This release targets DSH `0.3.0-rc.1` and no longer supports earlier versions. Management routes require the owner identity supplied by the host WebServer, and settings fetch the model list via `remote.models.catalog()`.
 
 ### Changed
 
+- A failed model catalog request now shows an error and a retry action instead of an empty list.
 - The bridge uses ONNX Runtime 1.32.0 for local speech inference ([#11](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/11)).
 - The bridge's native extension uses `base64` 0.23.1 to decode audio returned by Doubao text-to-speech ([#12](https://github.com/OMSociety/dsh-xiaoai-bridge/pull/12)).
 - The plugin's `@deepseek-ai/schemastery` dependency resolves to 3.19.0, matching the version bundled with the host.
+- The npm package no longer includes development checks, bridge tests, or repository maintenance guides. It still ships the source, assets, and lockfiles needed to run and build the bridge.
+
+### Fixed
+
+- Speaker sessions can now use `xiaoai_speak` and its skill. A new Agent resuming the same session mounts its preset again, and health checks exclude disposed Agents from the active scope count.
+- `xiaoai_speak` reports argument, configuration, permission, and playback errors to DSH with their reasons. Duplicate calls in a turn still return a normal notice, and an uncertain acknowledgement never triggers a replay.
+- The plugin creates its data directory on load or when settings are saved, so it can write `config.py` before the bridge starts even with autostart disabled.
 
 ## [1.1.0] - 2026-11-25
 

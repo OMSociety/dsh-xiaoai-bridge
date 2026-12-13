@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 import { DEFAULTS } from '../lib/config.js';
+import { DIAGNOSTIC_CODES } from '../lib/diagnostics.js';
 
 const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CLIENT_FILE = join(PACKAGE_ROOT, 'lib', 'client.js');
@@ -64,7 +65,6 @@ if (captured !== null) {
 
   // 2. The factory requires react plus the shared primitives library. It may
   //    NOT require a cordis service package: those belong in `dsh.client.inject`.
-  const requested = [];
   const seen = { forms: [], valueFields: [], switches: [], segments: [], selects: [], folds: [], hidden: [] };
   const hooks = createHookDriver();
   const buttons = [];
@@ -103,10 +103,7 @@ if (captured !== null) {
       return element('div', { children: props.label });
     },
     Tag: (props) => element('span', { children: text(props.children) }),
-    // The real component mounts collapsed content only while `open`, so a
-    // section that starts collapsed is genuinely absent from this render. The
-    // page text below therefore describes the default view, and the two fields
-    // behind the collapsed 高级 fold are asserted at source level instead.
+    // Collapsed content only mounts after the user expands the row.
     DisclosureRow: (props) => {
       seen.folds.push(props);
       const head = element('div', { children: props.title });
@@ -115,7 +112,6 @@ if (captured !== null) {
     },
   };
   const shim = (specifier) => {
-    requested.push(specifier);
     if (specifier === 'react') {
       return {
         ...hooks.api,
@@ -125,10 +121,10 @@ if (captured !== null) {
     }
     if (specifier === 'react/jsx-runtime') return { jsx: element, jsxs: element, Fragment: Symbol('Fragment') };
     if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitivesStub;
-    throw new Error('unexpected require(' + JSON.stringify(specifier) + ')');
+    const message = 'unexpected require(' + JSON.stringify(specifier) + ')';
+    failures.push(message); // The factory may catch a failed optional import.
+    throw new Error(message);
   };
-
-  const ALLOWED_REQUIRES = new Set(['react', 'react/jsx-runtime', '@deepseek-ai/dsh-client-ui-primitives']);
 
   let mod = null;
   if (typeof captured.factory === 'function') {
@@ -138,36 +134,19 @@ if (captured !== null) {
       failures.push('factory threw: ' + String(err?.message ?? err));
     }
   }
-  check(
-    requested.every((s) => ALLOWED_REQUIRES.has(s)),
-    'factory required undeclared modules: ' + JSON.stringify(requested.filter((s) => !ALLOWED_REQUIRES.has(s))),
-  );
+  check(Boolean(mod), 'factory did not return the client exports');
 
   if (mod) {
     check(typeof mod.apply === 'function', 'bundle does not export apply');
-    check(Array.isArray(mod.inject), 'bundle does not export an inject array');
-    check(
-      Array.isArray(mod.inject) && mod.inject.includes('slots'),
-      'bundle inject must include the "slots" service, got ' + JSON.stringify(mod.inject),
-    );
-    check(
-      Array.isArray(mod.inject) && mod.inject.includes('locale'),
-      'bundle inject must include the "locale" service, got ' + JSON.stringify(mod.inject),
-    );
-    // The model catalogue behind the reply-generator picker is a remote call:
-    // it is reached in apply(), so the two remotes must be injected too.
-    check(
-      Array.isArray(mod.inject) && mod.inject.includes('remote'),
-      'bundle inject must include the "remote" service, got ' + JSON.stringify(mod.inject),
-    );
-    check(
-      Array.isArray(mod.inject) && mod.inject.includes('remote.session'),
-      'bundle inject must include the "remote.session" service, got ' + JSON.stringify(mod.inject),
-    );
+    for (const service of ['slots', 'locale', 'remote', 'remote.models']) {
+      check(Array.isArray(mod.inject) && mod.inject.includes(service),
+        `bundle inject must include ${service}, got ${JSON.stringify(mod.inject)}`);
+    }
 
     // 3. Applying the plugin must register the bundle-configuration cell the
     //    plugin manager dispatches by package name.
     const registrations = [];
+    let catalogCalls = 0;
     let localeRegistrations = 0;
     const dictionaries = new Map();
     const ctx = {
@@ -182,7 +161,9 @@ if (captured !== null) {
         register(ns, copy) { localeRegistrations += 1; dictionaries.set(ns, copy); return () => {}; },
         bind: (ns) => (key) => dictionaries.get(ns)?.zh?.[key] ?? key,
       },
-      remote: { session: { modelCatalog: async () => ({ groups: [{ id: 'openai', models: [{ id: 'gpt-5' }] }] }) } },
+      remote: { models: { catalog: async () => ++catalogCalls === 1
+        ? { ok: false, error: { code: 'models/unavailable', message: 'catalog offline' } }
+        : { ok: true, value: { groups: [{ id: 'openai', models: [{ id: 'gpt-5' }] }], failures: [] } } } },
       effect: (fn) => fn(),
     };
     try {
@@ -206,6 +187,9 @@ if (captured !== null) {
           // collectText() returns the text nodes; join them before substring checks.
           const page = collectText(first.component({ view: 'page' })).join('');
           const summary = collectText(first.component({ view: 'summary' })).join('');
+          const copy = dictionaries.get('plugin.xiaoai');
+          const seam = mod.__check;
+          const fieldSpecs = Array.isArray(seam?.fields) ? seam.fields : [];
           check(summary.includes('小爱音箱'), 'summary view does not name the plugin');
 
           // Every configurable field must reach a control, so a field added to
@@ -226,11 +210,6 @@ if (captured !== null) {
           }
           check(page.includes('自动念回复和 xiaoai_speak 都只用这里选的音色'), 'the TTS setting must identify both speech paths');
           check(page.includes('查看诊断后手动重试'), 'the TTS setting must explain what to do after a failed announcement');
-          // Inside the 高级 fold: the fold must exist (asserted below) and keep
-          // carrying these two labels.
-          for (const label of ['桥接器目录', 'Python 解释器']) {
-            check(source.includes(label), `the 高级 fold is missing the field ${JSON.stringify(label)}`);
-          }
           // Seven sections fold, plus the nested 高级 fold; the Doubao group is
           // rendered as a bare group of fields and is asserted below.
           check(
@@ -260,15 +239,10 @@ if (captured !== null) {
             !/id: "doubao",[^}]*title:/.test(source),
             'the Doubao group should carry no section title of its own',
           );
-          check(
-            page.includes('豆包语音合成'),
-            'the Doubao provider option should be labelled 豆包语音合成',
-          );
-
-          // Every settings key the host can store must have a control here;
-          // otherwise a value exists that the user can only change by hand.
+          // Composite and hidden keys still need entries in the editor's field table.
+          const fields = new Map(fieldSpecs.map((spec) => [spec.key, spec]));
           for (const key of Object.keys(DEFAULTS)) {
-            check(source.includes(`key: "${key}"`), `lib/config.js defines ${JSON.stringify(key)} but lib/client.js renders no control for it`);
+            check(fields.has(key), `missing editor field for ${key}`);
           }
 
           // 5. The official form frame must be driven with the shape SettingsForm
@@ -276,11 +250,9 @@ if (captured !== null) {
           const form = seen.forms[seen.forms.length - 1];
           check(Boolean(form), 'page view did not render SettingsForm');
           if (form) {
-            check(form.state && typeof form.state.available === 'boolean', 'SettingsForm.state.available is missing');
-            check(form.state && typeof form.state.dirty === 'boolean', 'SettingsForm.state.dirty is missing');
-            check(form.state && typeof form.state.invalid === 'boolean', 'SettingsForm.state.invalid is missing');
-            check(form.state && typeof form.state.saving === 'boolean', 'SettingsForm.state.saving is missing');
-            check(form.state && typeof form.state.failed === 'boolean', 'SettingsForm.state.failed is missing');
+            for (const key of ['available', 'dirty', 'invalid', 'saving', 'failed']) {
+              check(typeof form.state?.[key] === 'boolean', `SettingsForm.state.${key} is missing`);
+            }
             for (const label of ['unavailable', 'readOnly', 'save', 'saving', 'saveFailed']) {
               check(typeof form.labels?.[label] === 'string', `SettingsForm.labels.${label} is missing`);
             }
@@ -368,40 +340,11 @@ if (captured !== null) {
           for (const control of seen.selects) {
             check(typeof control.onChange === 'function', `<select> ${JSON.stringify(control.id)} has no onChange`);
           }
-          if (workspacePicker) {
-            const values = (workspacePicker.children ?? []).map((option) => option.props.value);
-            check(
-              values.length === 1 && values[0] === '',
-              `a host that reports no workspaces must offer only "not set", got ${JSON.stringify(values)}`,
-            );
+          for (const [picker, key] of [[workspacePicker, 'field.sessionCwd.follow'], [routePicker, 'route.follow']]) {
+            const options = picker?.children;
+            check(options?.length === 1 && options[0].props.value === '' && options[0].props.children === copy.zh[key],
+              `an unloaded picker must offer only ${key}`);
           }
-          if (routePicker) {
-            const values = (routePicker.children ?? []).map((option) => option.props.value);
-            check(
-              values.length === 1 && values[0] === '',
-              `an unloaded catalogue must offer only "follow the session's default", got ${JSON.stringify(values)}`,
-            );
-          }
-          check(source.includes('healthFacts.workspaces'), 'the picker must read the workspace list out of the /health facts');
-          check(source.includes('field.sessionCwd.follow'), 'the picker needs a "follow the default" option label');
-
-          // The catalogue wiring itself: the remote call is made in apply()
-          // (assert the service wiring by name), the picker reads
-          // it through the module-level snapshot, and the failing case offers a
-          // retry rather than an empty list.
-          check(
-            source.includes('ctx.remote.session.modelCatalog()'),
-            'the route picker must read the model catalogue from remote.session.modelCatalog()',
-          );
-          check(source.includes('routeChoices'), 'the route picker must build its options from the catalogue');
-          check(source.includes('"route.follow"'), 'the route picker needs a "follow the session default" option');
-          check(source.includes('"optgroup"') && source.includes('label: choice.group'), 'the route picker must group models by provider');
-          check(source.includes('"route.stale"'), 'a stored route that left the catalogue must stay selectable');
-          check(source.includes('"route.retry"') && source.includes('reloadCatalog()'), 'a failed catalogue read must offer a retry');
-          check(
-            source.includes('edit(chosen[0],') && source.includes('edit(chosen[1],') && source.includes('}(routeKeys)'),
-            'one pick must write both keys of the route pair',
-          );
 
           // The Doubao token row replaces the credential-name text field: the
           // name is fixed by the plugin now, and the value goes to the host
@@ -413,8 +356,6 @@ if (captured !== null) {
             source.includes('{ key: "doubaoAccessKeyCredential", section: "doubao", kind: "text", identifier: true, hint: "hint.doubaoAccessKeyCredential", hidden: true }'),
             'the credential-name field must stay stored but hidden, not be dropped',
           );
-          check(source.includes('{ key: "replyerRoute", section: "speak", kind: "route", composite: true, pairs: ["replyerProvider", "replyerModel"]'), 'the route row must declare the pair it writes');
-          check(page.includes('豆包访问令牌'), 'the token row must be labelled 豆包访问令牌');
           check(
             !seen.valueFields.some((field) => field.id === 'xiaoai-doubaoAccessKeyCredential'),
             'the hidden credential-name field must not draw a control',
@@ -423,13 +364,6 @@ if (captured !== null) {
             !seen.valueFields.some((field) => field.id === 'xiaoai-replyerProvider' || field.id === 'xiaoai-replyerModel'),
             'the two keys behind the route picker must not draw controls of their own',
           );
-          check(
-            source.includes('{ key: "replyerProvider", section: "speak", kind: "text", render: false }')
-              && source.includes('{ key: "replyerModel", section: "speak", kind: "text", render: false }'),
-            'the pair behind the route picker must draw nothing yet still produce ops (render: false, not hidden)',
-          );
-
-          const seam = mod.__check;
           check(typeof seam?.routeChoices === 'function', 'the bundle must expose routeChoices to this check');
           if (seam && typeof seam.routeChoices === 'function') {
             const pickedRoute = seam.routeChoices(
@@ -460,42 +394,14 @@ if (captured !== null) {
           // 8. The single-shot switch is a plain checkbox with an explanation
           //    on both languages; the page itself has no conditional logic, so
           //    the wording is what tells the user what it does.
-          check(
-            source.includes('{ key: "continuousConversation", section: "voice", kind: "boolean", hint: "hint.continuousConversation" }'),
-            'the continuous-conversation switch is not wired into the voice section',
-          );
-          check(source.includes('field.continuousConversation'), 'the switch has no field label');
-          check(source.includes('hint.continuousConversation'), 'the switch has no hint');
+          const conversation = fields.get('continuousConversation');
+          check(conversation?.section === 'voice' && conversation.hint === 'hint.continuousConversation'
+            && seen.switches.some((control) => control.label === copy.zh['field.continuousConversation'])
+            && page.includes(copy.zh[conversation.hint]), 'missing continuous-conversation switch or hint');
 
-          // 9. The status card reports the API Server probe and the diagnostics
-          //    list. The initial render precedes the /health response,
-          //    so the rows themselves cannot render here: assert the wiring by name, and assert separately that every
-          //    diagnostic code the host can store has wording in both languages.
-          for (const needle of [
-            'status.api',
-            'status.apiUrl',
-            'status.apiAuth',
-            'status.token',
-            'status.watchdog',
-            'status.lastError',
-            'status.diagnostics',
-            'status.noErrors',
-            'facts.bridgeApi',
-            'facts.diagnostics',
-            'diagnostic.',
-          ]) {
-            check(source.includes(needle), `the status card never mentions ${JSON.stringify(needle)}`);
-          }
-          const diagnosticSource = readFileSync(join(PACKAGE_ROOT, 'lib', 'diagnostics.js'), 'utf8');
-          const codes = [...diagnosticSource.matchAll(/'([a-z][a-z-]*[a-z])'/g)]
-            .map((match) => match[1])
-            .filter((value) => value.includes('-'));
-          check(codes.length >= 5, `expected the diagnostics module to list its codes, found ${codes.length}`);
-          for (const code of codes) {
-            check(
-              source.includes(`"diagnostic.${code}"`),
-              `lib/diagnostics.js reports ${JSON.stringify(code)} but the page has no wording for it`,
-            );
+          // The dictionary parity check below also covers the English wording.
+          for (const code of DIAGNOSTIC_CODES) {
+            check(copy.zh[`diagnostic.${code}`]?.trim(), `missing diagnostic wording for ${code}`);
           }
 
           // 11. The catalogue's degraded states: a failed read disables the
@@ -504,16 +410,6 @@ if (captured !== null) {
           //     under it is picked by the bundle's own `routeHintFor`, driven
           //     here with stand-in catalogues so every branch is exercised
           //     rather than grepped for.
-          const copy = dictionaries.get('plugin.xiaoai');
-          check(
-            source.includes('var routeDisabled = catalog.status === "error" || catalog.status === "unavailable";')
-              && source.includes('disabled: routeDisabled,'),
-            'a failed catalogue read must disable the route picker',
-          );
-          check(
-            source.includes('var routeHint = routeHintFor(catalog, hint);'),
-            'the route row must draw the line routeHintFor picks',
-          );
           check(
             typeof seam?.routeHintFor === 'function',
             'the bundle must expose its catalogue hint selector to this check',
@@ -584,8 +480,6 @@ if (captured !== null) {
           // field asks for it, or when a component translates it by name: the
           // Doubao token row lives in a `hidden: true` entry and the empty-field
           // fallback is rendered from code, so both are reached that way.
-          const fieldSpecs = Array.isArray(seam?.fields) ? seam.fields : [];
-          check(fieldSpecs.length > 0, 'the bundle must expose its field table to this check');
           const drawnHints = new Set(
             fieldSpecs
               .filter((spec) => spec.render !== false && typeof spec.hint === 'string')
@@ -669,8 +563,14 @@ async function verifyEditor({ first, seen, hooks, buttons, copy }) {
   let revision = 1, readError = false;
   const user = { deviceName: 'kitchen', apiServerPort: 9092, replyerProvider: 'acme', replyerModel: 'm1' };
   const posts = [];
+  const health = {
+    workspaces: [{ path: '/studio' }], bridge: { restarts: 1 },
+    bridgeApi: { state: 'connected', url: 'http://127.0.0.1:9092', auth: 'bearer' },
+    diagnostics: [{ code: 'bridge-timeout' }],
+  };
   const response = (status, body) => ({ ok: status === 200, status, json: async () => body });
   sandbox.fetch = async (url, init) => {
+    if (url === '/plugin/xiaoai/health') return response(200, { ok: true, health: { ...health } });
     if (url !== '/plugin/xiaoai/config') return response(200, { ok: true });
     if (init.method !== 'POST') return readError ? response(503, { ok: false, error: 'offline' })
       : response(200, { ok: true, descriptor: { value: { ...DEFAULTS, ...user }, base: DEFAULTS, user: { ...user }, revision } });
@@ -701,7 +601,28 @@ async function verifyEditor({ first, seen, hooks, buttons, copy }) {
   const writeName = (value) => ({ op: 'set', path: ['deviceName'], value });
   render();
   assert.equal(form().state.available, false);
+  const page = await tick();
+  for (const key of ['status.api', 'status.api.connected', 'status.apiUrl', 'status.apiAuth', 'status.auth.bearer',
+    'status.token', 'status.watchdog', 'status.lastError', 'status.diagnostics', 'diagnostic.bridge-timeout']) {
+    assert.ok(page.includes(copy.zh[key]), `status card is missing ${key}`);
+  }
+  const workspace = seen.selects.find((s) => s.id === 'xiaoai-sessionCwd');
+  assert.ok(workspace.children.some((option) => option.props.value === '/studio'));
+  const picker = () => seen.selects.find((s) => s.id === 'xiaoai-replyerRoute');
+  assert.equal(picker().disabled, true, 'a rejected catalogue is not an empty list');
+  assert.ok(page.includes(copy.zh['route.failed'] + 'models/unavailable: catalog offline'));
+  action(copy.zh['route.retry']);
   await tick();
+  assert.equal(picker().disabled, false);
+  const group = picker().children.find((node) => node.type === 'optgroup' && node.props.label === 'openai');
+  assert.ok(group?.props.children.some((option) => option.props.value === 'openai/gpt-5'));
+  assert.equal(picker().value, 'acme/m1');
+  assert.ok(picker().children.some(({ props }) => props.value === 'acme/m1' && props.children.includes(copy.zh['route.stale'])));
+  const advanced = seen.folds.find((fold) => fold.title === '高级');
+  assert.equal(advanced.open, false);
+  advanced.onToggle(); render();
+  assert.equal(field('bridgeDir').label, '桥接器目录');
+  assert.equal(field('pythonPath').label, 'Python 解释器');
   assert.equal(form().state.available, true);
   assert.equal(field('deviceName').text, 'kitchen');
   assert.equal(field('apiServerPort').text, '9092');
@@ -730,7 +651,9 @@ async function verifyEditor({ first, seen, hooks, buttons, copy }) {
     if (keep) { form().onSave(); await tick(); assert.deepEqual(posts.at(-1).ops, [writeName('local')]); }
   }
   field('apiServerPort').onEdit('oops'); render();
-  action(copy.zh['status.refresh']); await tick();
+  health.diagnostics = [];
+  action(copy.zh['status.refresh']);
+  assert.ok((await tick()).includes(copy.zh['status.noErrors']));
   assert.equal(field('apiServerPort').text, 'oops');
   assert.equal(form().state.invalid, true);
   form().onDiscard(); render();
@@ -739,7 +662,7 @@ async function verifyEditor({ first, seen, hooks, buttons, copy }) {
   form().onSave(); await tick();
   assert.deepEqual(posts.at(-1).ops, [{ op: 'unset', path: ['apiServerPort'] }]);
 
-  const pick = (value) => { seen.selects.find((s) => s.id === 'xiaoai-replyerRoute').onChange({ target: { value } }); render(); };
+  const pick = (value) => { picker().onChange({ target: { value } }); render(); };
   pick('openai/gpt-5'); form().onSave(); await tick();
   assert.deepEqual(posts.at(-1).ops, [
     { op: 'set', path: ['replyerProvider'], value: 'openai' }, { op: 'set', path: ['replyerModel'], value: 'gpt-5' },

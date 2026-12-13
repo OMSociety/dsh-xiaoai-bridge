@@ -25,14 +25,15 @@
 
 | 目的 | 命令 |
 |---|---|
-| 全部离线检查（九个，聚合入口，提交前底线） | `npm run check` |
+| 插件离线检查（九个，聚合入口，提交前底线） | `npm run check` |
+| npm 发布清单（独立于九项检查，在源码仓库根运行） | `npm run check:pack` |
 | 跑单个离线检查 | `node scripts\check-config.mjs` |
 | 文档 QA（emoji / `---` / 表格列数 / README 锚点） | `node tools\doc-check.mjs` |
 | CHANGELOG 结构 QA（标题日期、中英类别与条目 1:1） | `node tools\changelog-check.mjs` |
 | 宿主侧端到端冒烟（假 cordis 上下文驱动 `/plugin/xiaoai`） | `node tools\plugin-smoke.mjs` |
-| 桥接器测试（提交前底线，基线 157 passed / 19 subtests） | 在 `bridge/` 里：`.\.venv\Scripts\python.exe -m pytest -q` |
+| 桥接器测试（提交前底线，基线 173 passed / 19 subtests） | 在 `bridge/` 里：`.\.venv\Scripts\python.exe -m pytest -q` |
 | 跑单个测试文件 | 在 `bridge/` 里：`.\.venv\Scripts\python.exe -m pytest -q tests/test_tts_router.py` |
-| 把本机 checkout 装进 profile（软链） | `dsh plugin --profile <profile> add <仓库绝对路径>` |
+| 把本机 checkout 装进指定 profile（软链，先将 `$profileName` 设为目标名称） | `dsh plugin --profile $profileName add $PWD.Path` |
 | 装桥接器依赖（Rust 扩展现场编译，首次耗时取决于机器） | 在 `bridge/` 里：`uv sync --no-install-project`，再 `uv sync` |
 | 确认 Rust 扩展能导入 | 在 `bridge/` 里：`.\.venv\Scripts\python.exe -c "import dsh_xiaoai_server"` |
 | 给桥接器 venv 装 pytest（`uv sync` 会把它清掉） | `uv pip install --python bridge\.venv\Scripts\python.exe pytest` |
@@ -50,7 +51,7 @@ profile 名以你的 DSH 安装为准；`uv` 不在 PATH 时用它的绝对路�
 插件 HTTP /plugin/xiaoai/*（lib/http.js） ──┘        （桥接器回调 127.0.0.1:19387/plugin/xiaoai）
 ```
 
-- **找东西搜符号名，不要信行号**：`lib/client.js` 是手写产物、随时会被别的批次改动，行号锚点必然烂掉。常用的唯一符号：宿主半的 `inject`、`ctx.inject(['webServer'], …)`、`DATA_DIR_NAME`、`reportHeldPorts`；浏览器半的 `window.__ModuleLoader__.load({…})`、`BUNDLE_SLOT` / `BUNDLE_KEY`、`var inject = ["slots","locale"]`；端口的 `SPEAKER_PORT`；诊断码表的 `DIAGNOSTIC_CODES`。
+- **找东西搜符号名，不要信行号**：`lib/client.js` 是手写产物。宿主半搜 `inject`、`ctx.inject(['webServer'], …)`、`DATA_DIR_NAME`、`reportHeldPorts`；浏览器半搜 `window.__ModuleLoader__.load({…})`、`BUNDLE_SLOT` / `BUNDLE_KEY`、`ctx.remote.models.catalog()`；端口搜 `SPEAKER_PORT`；诊断码表搜 `DIAGNOSTIC_CODES`。
 - 宿主半用导出声明依赖：`lib/index.js` 的 `export const inject = ['tools', 'skills', 'settings', 'credentials', 'agents']`；`webServer` 是软依赖，走同一个文件里的 `ctx.inject(['webServer'], …)` 再 `mountHttp`。浏览器半注册到席位 `plugins.bundle.config` / key `dsh-xiaoai-bridge`（= 包名）。
 - 配置只有一个来源：`lib/config.js` 的 `DEFAULTS` + `CONFIG_SCHEMA`（Schemastery）。`<DSH_HOME>/xiaoai-bridge/config.py` 是 `lib/render-config.js` 用 `bridge/config.py` 当模板渲染出来的（原子写：临时文件 + `renameSync`），**不是**手改的对象。
 - 端口：`4399` 是 Rust 扩展里硬编码的（`bridge/native/src/server.rs` 的 `let addr = "0.0.0.0:4399";`；插件侧镜像是 `lib/ports.js` 的 `SPEAKER_PORT`）；`9092` 是桥接器 API Server 的默认端口（设置项 `apiServerPort`）。插件自己不开端口，路由挂在 DSH 的 webServer 上。
@@ -86,11 +87,12 @@ core/utils  ←  core/services  ←  core/*.py（会话后端）  ←  main.py
 | 端口 | `bridge/native/src/server.rs`、`lib/ports.js`、`bridge/docker-compose.yml`，外加设备侧 `server.txt` | `check-cleanup`、`check-supervisor` |
 | 进程托管 | `lib/process.js`（接管认 pid + 命令行身份；重启预算按滑动崩溃窗口） | `check-supervisor` |
 | teardown | `lib/cleanup.js`（只在 stop 成功且端口释放时删 generated） | `check-cleanup` |
-| 主动说话 | `lib/auto-speak.js`、`lib/replyer.js`、`lib/speech-log.js` | `check-speak` |
+| 主动说话 | `lib/tools.js`、`lib/auto-speak.js`、`lib/replyer.js`、`lib/speech-log.js` | `check-speak` |
 | 会话记录 | `lib/session.js` | `check-session` |
 | TTS provider | 桥接器 `SUPPORTED_PROVIDERS` + 插件 `RENDERED_TTS_PROVIDERS` | `check-config`、`check-client`、`pytest -q tests/test_tts_router.py` |
 | 音频链路 | `bridge/core/services/audio/`（配置热生效是契约） | `pytest -q tests/test_sherpa_asr_load.py` |
 | `.rs` | 先停桥接器（`.pyd` 被占用就删不掉）再 `uv sync` | 编译通过 + `import dsh_xiaoai_server` |
+| npm 包内容 | `package.json` 的 `files`、`bridge/.npmignore`、`scripts/check-pack.mjs` | `npm run check:pack` |
 | 版本号 | 先报备用户 | 无 |
 | 对外文档 | 零 emoji、不写 `---`、只写最终状态；取舍写进 CHANGELOG | `node tools\doc-check.mjs`、`node tools\changelog-check.mjs` |
 
@@ -101,7 +103,7 @@ core/utils  ←  core/services  ←  core/*.py（会话后端）  ←  main.py
 - 禁止改名、移走或当生成物删掉 `bridge/config.py`。原因：它是桥接器模板，`lib/render-config.js` 靠它生成真正生效的配置，删了桥接器起不来、插件也渲染不出 `<dataDir>/config.py`。
 - 禁止提交 `bridge/config.py.rendered`、`**/device.json`、`**/devices.json`、`*.token`、`credentials.json`、`bridge/.venv/`、`bridge/core/models/`、`__pycache__`、`.pytest_cache/`。原因：`.gitignore` 已挡住这些运行时产物与凭据，`git add -f` 只会把凭据与大文件带进历史。
 - 禁止把 `bridge/core/models/` 的模型文件入库。原因：数百 MB，而 `bridge/` 在 npm 包白名单里，入库会把包与克隆一起撑爆。
-- 禁止用 `pnpm pack` / `npm publish` 的结果判断包干净不干净。原因：它不读 `.npmignore`，会把 `bridge/` 的 venv 与模型一起打进 tarball（体积以模型包为准）；判断白名单用 `npm pack --dry-run` 看清单。
+- 禁止用 `pnpm pack` 代替 npm 清单检查。原因：两者的忽略规则可能不同。`files` 收录整个 `bridge/`，其测试和本地产物须由 `bridge/.npmignore` 排除；根 `scripts/`、`tools/`、`AGENTS.md` 和 `CONTRIBUTING.md` 只留在仓库。保留 `bridge/scripts/`，Docker 构建会复制该目录。
 - 禁止把服务名写进 `package.json` 的 `dsh.client.inject`。原因：那里声明的必须是包依赖边，服务依赖由客户端 bundle 导出的 `inject` 决定，写服务名会被静默忽略。
 - 禁止手改 profile 的 `node_modules`。原因：那里是指向本仓库的 `link:` 软链，改那边等于改一份没人维护的副本；装卸走 `dsh plugin --profile <name> add|remove`。
 - 禁止把提交推到 `origin` 之外的任何远端。原因：本仓库的提交只去 `origin`，另一个远端（`upstream`）是别人的项目，只读参考。
@@ -119,13 +121,13 @@ core/utils  ←  core/services  ←  core/*.py（会话后端）  ←  main.py
 改动完成 = 下列全部通过：
 
 1. 九个离线检查没有未通过项：仓库根跑 `npm run check`，汇总里「未通过」为 0 且 exit 0；缺 `bridge/.venv` 或模型包时相关项记为跳过，补齐前置后应无跳过项。
-2. 桥接器测试：在 `bridge/` 里跑 `.\.venv\Scripts\python.exe -m pytest -q`，当前基线 **157 passed, 19 subtests**。基线只许升：数字变大是新增测试，变小说明有测试被删或被跳过，要查清再提交。
+2. 桥接器测试：在 `bridge/` 里跑 `.\.venv\Scripts\python.exe -m pytest -q`，当前基线 **173 passed, 19 subtests**。基线只许升：数字变大是新增测试，变小说明有测试被删或被跳过，要查清再提交。
 3. 改过桥接器的 `.py`：桥接器真的起得来，停掉旧进程、起 `main.py`、日志里没有 `Traceback`。
 4. 改过 `bridge/native/src/**/*.rs`：`uv sync` 编译通过，且 `import dsh_xiaoai_server` 成功。
 5. 改了宿主/客户端行为时，重启 DSH 后在真机上核对：插件在 profile 里是 `link:` 指向本仓库的 checkout，重启即载入当前工作树，不需要重新安装。
 6. 改过配置键、端点或 provider：[bridge/docs/openxiaoai-voice-api.md](./bridge/docs/openxiaoai-voice-api.md)（端点）与本文件同步更新。
 
-CI（`.github/workflows/ci.yml`）在 `ubuntu-latest` 使用 Node 22 安装依赖并运行 `npm run check`。缺少桥接器虚拟环境或模型时，`check-config`、`check-keywords` 记录为跳过。`check-supervisor` 在 Linux 通过 `/proc`、在 Windows 通过 CIM 核验进程命令行。验收时分别记录 Ubuntu CI、Windows 专项、桥接器 pytest 和真机结果。仅改文档时也执行第 1、2 条。
+CI（`.github/workflows/ci.yml`）在 `ubuntu-latest` 使用 Node 22 安装依赖，运行 `node scripts/check-all.mjs`（即 `npm run check`）和 `npm run check:pack`。缺少桥接器虚拟环境或模型时，`check-config`、`check-keywords` 记录为跳过。`check-supervisor` 在 Linux 通过 `/proc`、在 Windows 通过 CIM 核验进程命令行。验收时分别记录 Ubuntu CI、Windows 专项、桥接器 pytest 和真机结果。仅改文档时也执行第 1、2 条。
 
 `tools/plugin-smoke.mjs` 可以顺手当回归跑，但它是 `tools/` 下的按需工具，**不算那九条检查、也不在 CI 里跑**。
 
@@ -133,8 +135,9 @@ CI（`.github/workflows/ci.yml`）在 `ubuntu-latest` 使用 Node 22 安装依�
 
 - 改 `lib/client.js` 前想清楚：手写产物、没有 bundler，语法或席位写错只有运行时才炸。
 - 改 `lib/config.js` 时两处（`DEFAULTS` 与 `CONFIG_SCHEMA`）一起改，运行时坏值会被 `sanitizeConfig` 静默回退成默认值。
-- 改 `lib/http.js` 等于动鉴权边界：管理请求须有所有者身份；0.2.2-rc.5 单独核验 browserPeer 对象，0.2.3-alpha.2 使用处理器第三参数，首个 0.2.3 RC 时清理 0.2.2 适配。机器回调独立校验插件 bearer，离线检查不能代替宿主实测。
-- 改 `lib/exposure.js` 时，宿主没有 scoped `tools`/`skills` 就必须不注册并记 `scope-registration-unavailable`，绝不退回全局。
+- 改 `lib/http.js` 等于动鉴权边界：DSH 0.3.0-rc.1 的 `webServer` 负责认证，管理请求只接受处理器第三参 Peer 的所有者身份。`GET /ready` 和 `POST /asr` 独立校验插件 bearer，离线检查不能代替宿主实测。
+- `lib/exposure.js` 用 `agentCtx.get('tools')` 和 `agentCtx.get('skills')` 注册到音箱 Agent；RC.1 的 AgentLoop 没有注入 `skills`，直接读属性会抛错。缺服务时不注册、不退回全局，按需报告 `scope-registration-unavailable`。关闭全局开关只撤销全局层；释放 Agent 或插件都要清理对应注册和活动计数。`lib/session.js` 按 Agent 上下文去重预设挂载，同一会话恢复到新上下文需重挂。
+- `lib/tools.js` 的 `xiaoai_speak` 遇到参数、配置、授权或播报失败时抛错，保留诊断。RC.1 会把正常返回当作成功；同轮重复调用正常返回忽略说明。仅明确未送达或被拒收时释放本轮播报占位，回执不明时禁止重播。
 - 动 `4399`、`lib/process.js`、`PlaybackGate` 或豆包凭据前，先读 [docs/agents/risks.md](./docs/agents/risks.md) 对应那一行。
 
 ## 维护

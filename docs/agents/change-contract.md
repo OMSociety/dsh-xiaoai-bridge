@@ -48,7 +48,7 @@
 - `plugins` 清单是 **standard 减掉一部分**：清单里**可以有终端与待办**，但**不要加回子代理/工作流、计划模式与 `dsh-tool-ask-user`**，那几样会让语音这一轮卡在没人看的界面上；沙箱与审批在宿主侧，别在预设里再声明一遍。
 - profile 里是 `link:`，改完不用重装；**新增工具**要重启 DSH 并让音箱会话新建一个（已存在的会话保留它启动时的 revision）。
 - 宿主没有 `agentPresets` 注册表、或 `agentPreset` 留空时**完全不碰注册表**；预设没装/激活失败/挂载抛错都只软降级 + 一条 `warn`（`agent-preset-missing` / `agent-preset-broken` / `agent-preset-mount-failed`），绝不因此让音箱会话不说话。
-- 跑 `node scripts\check-session.mjs`（case 11 覆盖预设解析、软降级与 resume 路径）。
+- 预设挂载按 Agent 上下文去重。同一会话恢复到新 Agent 时必须重挂；挂载失败不记为成功。跑 `node scripts\check-session.mjs`（case 11 覆盖预设解析、软降级与 resume 路径）。
 
 ## 改会话记录与历史
 
@@ -57,6 +57,7 @@
 ## 改主动说话与播报
 
 - `lib/auto-speak.js`（触发条件与默认文案）、`lib/replyer.js`（回复路由与提示词拼装）、`lib/speech-log.js`。
+- `lib/tools.js` 的 `xiaoai_speak` 仅在受理或同轮忽略时返回 `{ text }`，其他失败抛错并保留原因。仅明确未送达或被拒收时释放当前调用持有的占位；回执不明时保留占位，防止重播。
 - `spoken.jsonl` 的轮转：超过 `SPOKEN_LOG_MAX_BYTES = 5 * 1024 * 1024` 就整体轮转到**单槽** `spoken.jsonl.1`，也就是历史只保留上一代，旧的一代会被下次轮转覆盖；轮转失败只 warn 一次 `spoken log rotation failed` 并继续追加，不丢记录；`createSpokenLog(...).size()` 就是 `collectFacts()` 里 `spokenLogBytes` 的来源。
 - 跑 `node scripts\check-speak.mjs`。
 
@@ -139,6 +140,11 @@
 
 - 一次要改 `bridge/native/Cargo.toml` 的 `[package] name` 与 `[lib] name`、`bridge/native/src/lib.rs` 的 `#[pymodule] fn`、所有 Python 侧的 `import` 与 `sys.modules.setdefault` 测试桩、以及文档里的导入示例。
 - site-packages 里的包装包目录名与 `bridge/Cargo.lock` 的包名跟着变；改完必须停桥接器，再 `uv sync`，再 `import dsh_xiaoai_server` 验证。
+
+## 改 npm 包内容
+
+- `package.json` 的 `files` 控制顶层收录范围；`bridge/.npmignore` 排除桥接器测试、本地模型、虚拟环境和构建产物。根 `scripts/` 仅供开发，`bridge/scripts/` 则用于启动和 Docker 构建。
+- 调整运行资源或构建入口时同步 `scripts/check-pack.mjs`，在仓库根运行 `npm run check:pack`。它对照 `npm pack --dry-run --json` 的实际清单检查缺失和夹带，不属于 `npm run check` 的九项检查。
 
 ## 改版本号与对外文档
 

@@ -689,11 +689,11 @@ await check('the tool speaks, claims the turn and logs the line', () => {
 
 const t2 = toolHarness({ claim: { allowed: false, reason: 'already' } });
 const r2 = await t2.tool.execute({ text: '再念一次' }, { agent: { session: { id: 'session-tool-2' } } });
-await check('a repeated call in one turn is refused, not spoken over', () => {
+await check('a repeated call succeeds without a second playback', () => {
   assert.deepEqual(t2.played, []);
   assert.deepEqual(t2.noted, []);
   assert.match(r2.text, /忽略/);
-  assert.notEqual(r2.isError, true, 'being ignored is not a tool error to recover from');
+  assert.deepEqual(Object.keys(r2), ['text']);
 });
 
 // The claim is taken before playback is attempted, so a line the bridge refused
@@ -720,15 +720,13 @@ const f1Tool = createSpeakTool({
   autoSpeak: f1.autoSpeak,
   logger: quiet,
 });
-const f1First = await f1Tool.execute({ text: '念这句' }, { agent: { session: { id: F1 } } });
-await check('a refused playback is reported to the model and logged as nothing', () => {
-  assert.equal(f1First.isError, true);
-  assert.match(f1First.text, /503/);
+await check('a refused playback is reported to the model and logged as nothing', async () => {
+  await assert.rejects(f1Tool.execute({ text: '念这句' }, { agent: { session: { id: F1 } } }), /失败.*503/);
   assert.deepEqual(f1.records, [], 'nothing was heard, so nothing is in the spoken log');
 });
 const f1Second = await f1Tool.execute({ text: '再念一次' }, { agent: { session: { id: F1 } } });
 await check('the failed call gives the turn back instead of burning it', () => {
-  assert.notEqual(f1Second.isError, true, f1Second.text);
+  assert.match(f1Second.text, /已受理/);
   assert.equal(f1Attempts, 2, 'the second call really reached the bridge');
   assert.equal(f1.records.length, 1);
   assert.equal(f1.records[0].source, 'tool');
@@ -798,10 +796,8 @@ const f3Tool = createSpeakTool({
   autoSpeak: f3.autoSpeak,
   logger: quiet,
 });
-const f3First = await f3Tool.execute({ text: '念这句' }, { agent: { session: { id: F3 } } });
 await check('a timeout has no status, so it keeps the turn instead of risking a second line', async () => {
-  assert.equal(f3First.isError, true);
-  assert.match(f3First.text, /超时/);
+  await assert.rejects(f3Tool.execute({ text: '念这句' }, { agent: { session: { id: F3 } } }), /结果未知，请勿重复播报.*超时/);
   const again = await f3Tool.execute({ text: '再念一次' }, { agent: { session: { id: F3 } } });
   assert.match(again.text, /忽略/);
   assert.equal(f3Attempts, 1, 'the refused repeat never reached the bridge');
@@ -812,12 +808,9 @@ await check('a timeout has no status, so it keeps the turn instead of risking a 
   assert.deepEqual(f3.records, [], 'nothing is logged as spoken');
 });
 
-// A refusal that happens before the claim is still a `tool/call` on the turn:
-// `onToolCall` already dropped the draft and marked the turn as one the tool
-// spoke, so the refusal has to unmark it. Without that the turn goes silent even
-// though it never made a sound.
+// A preflight refusal must not reserve a turn or cancel someone else's claim.
 console.log('xiaoai_speak: a refusal before the claim does not eat the turn');
-async function refusedCallStillSpeaks({ label, args = { text: '念这句' }, cfg = {}, speaker = true }) {
+async function refusedCallStillSpeaks({ label, reason, args = { text: '念这句' }, cfg = {}, speaker = true }) {
   const h = harness();
   const sessionId = `session-refused-${label}`;
   h.autoSpeak.onUtterance({ sessionId, deviceKey: 'dev-r', text: '你好' });
@@ -833,8 +826,7 @@ async function refusedCallStillSpeaks({ label, args = { text: '念这句' }, cfg
     autoSpeak: h.autoSpeak,
     logger: quiet,
   });
-  const refused = await tool.execute(args, { agent: { session: { id: sessionId } } });
-  assert.equal(refused.isError, true, `${label}: the call is refused`);
+  await assert.rejects(tool.execute(args, { agent: { session: { id: sessionId } } }), reason);
   assert.deepEqual(h.bridge.spoken, [], `${label}: the refusal itself plays nothing`);
   h.autoSpeak.onAssistantText(sessionId, '这才是这一轮要说的话');
   h.autoSpeak.onTurnEnd(sessionId);
@@ -842,10 +834,10 @@ async function refusedCallStillSpeaks({ label, args = { text: '念这句' }, cfg
   assert.equal(h.records[0].spoken, '说：这才是这一轮要说的话');
 }
 await check('every refusal before the claim leaves the turn able to speak', async () => {
-  await refusedCallStillSpeaks({ label: 'empty', args: { text: '   ' } });
-  await refusedCallStillSpeaks({ label: 'plugin-off', cfg: { enabled: false } });
-  await refusedCallStillSpeaks({ label: 'api-off', cfg: { apiServerEnabled: false } });
-  await refusedCallStillSpeaks({ label: 'foreign-session', speaker: false });
+  await refusedCallStillSpeaks({ label: 'empty', args: { text: '   ' }, reason: /text 不能为空/ });
+  await refusedCallStillSpeaks({ label: 'plugin-off', cfg: { enabled: false }, reason: /插件已在设置中禁用/ });
+  await refusedCallStillSpeaks({ label: 'api-off', cfg: { apiServerEnabled: false }, reason: /API Server 已在设置中关闭/ });
+  await refusedCallStillSpeaks({ label: 'foreign-session', speaker: false, reason: /小爱音箱发起的对话/ });
 });
 
 for (const status of [500, 502, 503]) {
@@ -860,10 +852,10 @@ for (const status of [500, 502, 503]) {
       sessions: { deviceForSession: () => ({ key: 'fixture' }) }, autoSpeak: h.autoSpeak });
     const pending = tool.execute({ text: 'one' }, exec);
     h.autoSpeak.onToolCall(id, SPEAK_TOOL_NAME);
-    assert.equal((await tool.execute({ text: '' }, exec)).isError, true);
+    await assert.rejects(tool.execute({ text: '' }, exec), /text 不能为空/);
     assert.equal(h.autoSpeak.snapshot()[0].claimed, true);
     finish({ ok: false, status, error: 'unconfirmed' });
-    assert.match((await pending).text, /未知/);
+    await assert.rejects(pending, /结果未知，请勿重复播报.*unconfirmed/);
     assert.match((await tool.execute({ text: 'repeat' }, exec)).text, /忽略/);
     h.autoSpeak.onAssistantText(id, 'draft'); h.autoSpeak.onTurnEnd(id);
     assert.equal(attempts, 1); assert.equal(h.records.length, 0);
@@ -879,22 +871,6 @@ await check('a late rejection from another turn cannot release the current claim
   assert.equal(h.autoSpeak.claimToolSpeak(id).allowed, true);
 });
 
-const t3 = toolHarness();
-const r3 = await t3.tool.execute({ text: '   ' }, {});
-await check('an empty text is refused', () => {
-  assert.equal(r3.isError, true);
-  assert.deepEqual(t3.played, []);
-});
-await check('the plugin being disabled, or the API server off, refuses the call', async () => {
-  const off = toolHarness({ cfg: { enabled: false } });
-  const denied = await off.tool.execute({ text: 'x' }, {});
-  assert.equal(denied.isError, true);
-  assert.deepEqual(off.played, []);
-  const api = toolHarness({ cfg: { apiServerEnabled: false } });
-  const noApi = await api.tool.execute({ text: 'x' }, {});
-  assert.equal(noApi.isError, true);
-  assert.deepEqual(api.played, []);
-});
 await check('a playback failure is reported, and nothing is logged as spoken', async () => {
   const failing = toolHarness();
   failing.tool = createSpeakTool({
@@ -904,9 +880,7 @@ await check('a playback failure is reported, and nothing is logged as spoken', a
     autoSpeak: { claimToolSpeak: () => ({ allowed: true }), noteSpoken: async () => { throw new Error('must not be called'); } },
     logger: quiet,
   });
-  const result = await failing.tool.execute({ text: '念这句' }, { agent: { session: { id: 'session-tool-fail' } } });
-  assert.equal(result.isError, true);
-  assert.match(result.text, /bridge refused/);
+  await assert.rejects(failing.tool.execute({ text: '念这句' }, { agent: { session: { id: 'session-tool-fail' } } }), /bridge refused/);
 });
 
 await check('a session the speaker did not start cannot make the speaker talk', async () => {
@@ -922,9 +896,7 @@ await check('a session the speaker did not start cannot make the speaker talk', 
     },
     logger: quiet,
   });
-  const refused = await tool.execute({ text: '念这句' }, { agent: { session: { id: 'session-desktop' } } });
-  assert.equal(refused.isError, true);
-  assert.match(refused.text, /小爱音箱发起的对话/);
+  await assert.rejects(tool.execute({ text: '念这句' }, { agent: { session: { id: 'session-desktop' } } }), /小爱音箱发起的对话/);
   assert.deepEqual(played, [], 'a refused call must not play anything');
   assert.deepEqual(claims, [], 'a refused call must not claim the turn');
 });
@@ -941,7 +913,7 @@ await check('speakFromAnySession opens the tool to sessions with no speaker', as
   });
   const result = await tool.execute({ text: '水开了' }, { agent: { session: { id: 'session-desktop-open' } } });
   assert.deepEqual(played, ['水开了']);
-  assert.notEqual(result.isError, true);
+  assert.match(result.text, /已受理/);
   assert.equal(noted.length, 1);
   assert.equal(noted[0].deviceKey, 'fallback', 'the opt-in falls back to the first configured device');
 });
@@ -954,8 +926,7 @@ await check('a non-boolean speakFromAnySession stays closed', async () => {
     autoSpeak: { claimToolSpeak: () => ({ allowed: true }), noteSpoken: async () => {} },
     logger: quiet,
   });
-  const refused = await tool.execute({ text: '念这句' }, { agent: { session: { id: 'session-desktop-string' } } });
-  assert.equal(refused.isError, true);
+  await assert.rejects(tool.execute({ text: '念这句' }, { agent: { session: { id: 'session-desktop-string' } } }), /小爱音箱发起的对话/);
 });
 
 await check('the tool keeps the stable name the skill text promises', () => {
@@ -1023,9 +994,7 @@ const t10 = reviveHarness({
   ensureBridge: async () => ({ ok: false, error: 'bridge is not running (autostart is off)' }),
 });
 await check('when the bridge cannot be started the reason is reported, not swallowed', async () => {
-  const result = await t10.tool.execute({ text: '水开了' }, {});
-  assert.equal(result.isError, true);
-  assert.match(result.text, /autostart is off/);
+  await assert.rejects(t10.tool.execute({ text: '水开了' }, {}), /失败.*autostart is off/);
   assert.deepEqual(t10.played, ['水开了'], 'a failed start is not retried against the same dead port');
   assert.deepEqual(t10.noted, []);
 });
@@ -1035,9 +1004,7 @@ const t11 = reviveHarness({
   ensureBridge: async () => { throw new Error('an answered HTTP error must not restart the bridge'); },
 });
 await check('an HTTP error means the bridge answered, so it is not restarted', async () => {
-  const result = await t11.tool.execute({ text: '水开了' }, {});
-  assert.equal(result.isError, true);
-  assert.match(result.text, /401/);
+  await assert.rejects(t11.tool.execute({ text: '水开了' }, {}), /401/);
   assert.deepEqual(t11.attempts, []);
 });
 
@@ -1047,9 +1014,8 @@ const t12 = reviveHarness({
   reviveWaitMs: 40,
   revivePollMs: 5,
 });
-await check('a revived bridge that never answers stops at the deadline', async () => {
-  const result = await t12.tool.execute({ text: '水开了' }, {});
-  assert.equal(result.isError, true);
+await check('a timeout does not start a second playback attempt', async () => {
+  await assert.rejects(t12.tool.execute({ text: '水开了' }, {}), /结果未知.*超时/);
   assert.equal(t12.played.length, 1);
   assert.equal(t12.attempts.length, 0);
 });
@@ -1068,9 +1034,7 @@ const t13 = createSpeakTool({
   logger: quiet,
 });
 await check('without an ensureBridge hook a dead bridge is reported, not revived', async () => {
-  const result = await t13.execute({ text: '念这句' }, {});
-  assert.equal(result.isError, true);
-  assert.match(result.text, /无法连接桥接器/);
+  await assert.rejects(t13.execute({ text: '念这句' }, {}), /失败.*无法连接桥接器/);
   assert.deepEqual(t13Played, ['念这句'], 'no hook means no retry loop');
 });
 

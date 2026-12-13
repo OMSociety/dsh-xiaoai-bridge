@@ -67,11 +67,10 @@ function section(name) {
  * @param {number} port port the Origin allowlist must agree with
  * @returns {{handler: (req: object, res: object) => void, registrations: object[], effects: number}}
  */
-function captureHandler(deps, port, connection) {
+function captureHandler(deps, port) {
   const registrations = [];
   let effects = 0;
   const webCtx = {
-    get: key => key === 'connection' ? connection : undefined,
     webServer: {
       host: '127.0.0.1',
       port,
@@ -236,17 +235,15 @@ async function main() {
   // ---------------------------------------------------------------- mounting
   const owner = { principal: { kind: 'owner' } };
   const guest = { principal: { kind: 'guest' } };
-  for (const [name, rcPeer, third, expected] of [
-    ['rc browser', owner, [], 200], ['rc API', { ...owner }, [], 403], ['rc absent', undefined, [], 403],
-    ['alpha owner', null, [owner], 200], ['alpha guest', owner, [guest], 403], ['alpha absent', owner, [undefined], 403],
+  const management = captureHandler(makeDeps().deps, 0).registrations[0];
+  eq(management.auth({ method: 'POST', url: new URL('http://localhost/plugin/xiaoai/asr') }), 'anonymous', 'machine callback reaches plugin bearer');
+  eq(management.auth({ method: 'GET', url: new URL('http://localhost/plugin/xiaoai/config') }), 'required', 'management requires host admission');
+  for (const [name, peer, expected] of [
+    ['owner', owner, 200], ['guest', guest, 403], ['absent', undefined, 403], ['missing principal', {}, 403],
   ]) {
-    const connection = { browserPeer: owner, admit: () => ({ peer: rcPeer }) };
-    const spec = captureHandler(makeDeps().deps, 0, connection).registrations[0];
     const res = { writeHead(code) { this.code = code; }, end() {} };
-    await spec.handler({ method: 'GET', url: '/plugin/xiaoai/health', headers: {} }, res, ...third);
+    await management.handler({ method: 'GET', url: '/plugin/xiaoai/health', headers: {} }, res, peer);
     eq(res.code, expected, `${name} management admission`);
-    eq(spec.auth({method:'POST',url:new URL('http://localhost/plugin/xiaoai/asr')}), 'anonymous', 'machine callback reaches plugin bearer');
-    eq(spec.auth({method:'GET',url:new URL('http://localhost/plugin/xiaoai/config')}), 'required', 'management requires host admission');
   }
   section('readiness: authenticated, read-only machine handshake');
   for (const [token, bearer, delivery, status] of [

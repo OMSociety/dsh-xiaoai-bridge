@@ -193,12 +193,14 @@ ok(!('DOUBAO_ACCESS_KEY' in childEnvBare), 'the Doubao Access Token is added by 
 
 const workDir = mkdtempSync(join(tmpdir(), 'xiaoai-config-'));
 try {
-  const target = renderConfigPath(workDir);
+  const dataDir = join(workDir, 'xiaoai-bridge');
+  const target = renderConfigPath(dataDir);
   const written = writeConfig({
-    dataDir: workDir,
+    dataDir,
     templatePath: join(BRIDGE_DIR, 'config.py'),
     cfg: {
       ...DEFAULTS,
+      autoStart: false,
       wakeKeywords: '你好小智\n小爱小爱',
       exitKeywords: '退出,再见',
       wakeupTimeout: 33,
@@ -212,7 +214,7 @@ try {
       ttsProvider: 'xiaoai',
     },
   });
-  ok(existsSync(target), `config written to ${target}`);
+  ok(existsSync(target), 'first render creates the plugin data directory without starting the bridge');
   ok(written.source.startsWith(GENERATED_HEADER), 'generated file carries the do-not-edit header');
   ok(!existsSync(`${target}.tmp`), 'the temp file is renamed away, not left behind');
 

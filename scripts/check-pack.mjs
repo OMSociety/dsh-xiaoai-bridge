@@ -11,7 +11,7 @@
  *   2. `exports` 里指向本仓文件的字面量路径必须在包里；
  *   3. `files` 白名单的每一项至少要有一项落地（目录至少一个文件，glob 至少命中一次，
  *      带 `!` 的负向条目跳过）；
- *   4. 包里不得出现 `node_modules/` 或 `.git/`。
+ *   4. 保留许可证、运行资源与桥接器构建入口，排除仓库维护文件、测试与本地产物。
  */
 import { execSync } from 'node:child_process'
 import { readFileSync, existsSync, statSync } from 'node:fs'
@@ -20,13 +20,12 @@ import { join, sep } from 'node:path'
 const ROOT = process.cwd()
 
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
-const raw = execSync('npm pack --dry-run --json', { encoding: 'utf8', cwd: ROOT })
+const raw = execSync('npm pack --dry-run --json --offline', { encoding: 'utf8', cwd: ROOT })
 const parsed = JSON.parse(raw)
 const meta = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0]
 const packed = new Set(meta.files.map((f) => f.path.split(sep).join('/')))
 
 const problems = []
-const notes = []
 
 function need(path, why) {
   const normalized = path.replace(/^\.\//, '').split(sep).join('/')
@@ -37,6 +36,16 @@ need(pkg.main ?? 'index.js', '入口 main')
 if (pkg.icon) need(pkg.icon, '插件图标 icon')
 need('cordis.patch.yml', '挂载声明')
 need('package.json', '包清单本身')
+need('LICENSE', '许可声明')
+need('DISCLAIMER.md', '免责声明')
+need('skills/xiaoai-speak/SKILL.md', '播报技能')
+for (const lang of ['en', 'zh']) need(`locale/${lang}.json`, '插件语言资源')
+for (const file of [
+  'main.py', 'config.py', 'core/app.py', 'core/dsh.py',
+  'core/assets/sounds/send_notify.mp3', 'core/assets/sounds/tts_notify.mp3',
+  '.python-version', 'pyproject.toml', 'uv.lock', 'Cargo.toml', 'Cargo.lock',
+  'native/Cargo.toml', 'native/src/lib.rs', 'scripts/start.sh',
+]) need(`bridge/${file}`, '桥接器运行或构建文件')
 
 function checkExport(target) {
   if (target && typeof target === 'object') return Object.values(target).forEach(checkExport)
@@ -68,8 +77,16 @@ for (const entry of pkg.files ?? []) {
   if (!hit) problems.push(`files 条目 ${entry} 未进入包内`)
 }
 
+// 只排除仓库根的开发脚本；桥接器的 scripts/ 和技能内的 tools/ 是使用端入口。
+const forbidden = [
+  /^(?:scripts|tools|docs\/agents|bridge\/tests)\//,
+  /(?:^|\/)(?:AGENTS|CONTRIBUTING)\.md$/i,
+  /(?:^|\/)(?:node_modules|\.git|\.venv|target|__pycache__|\.pytest_cache)\//,
+  /^bridge\/core\/models\//,
+  /(?:^|\/)(?:config\.py\.rendered|devices?\.json|credentials\.json|token\.txt|.*\.(?:token|pyc))$/i,
+]
 for (const path of packed) {
-  if (path.startsWith('node_modules/') || path.startsWith('.git/')) {
+  if (forbidden.some((pattern) => pattern.test(path))) {
     problems.push(`包里不该出现 ${path}`)
   }
 }
@@ -78,8 +95,6 @@ const total = meta.files.length
 if (problems.length) {
   console.error(`[check-pack] ${problems.length} 处不一致（包内 ${total} 个文件）：`)
   for (const p of problems) console.error(`  - ${p}`)
-  for (const n of notes) console.log(`  note: ${n}`)
   process.exit(1)
 }
-console.log(`[check-pack] ok  包内 ${total} 个文件，入口/图标/挂载声明/白名单均在位`)
-for (const n of notes) console.log(`  note: ${n}`)
+console.log(`[check-pack] ok  包内 ${total} 个文件，必需文件、白名单和排除规则检查通过`)

@@ -418,9 +418,10 @@ function exposureHarness({
   failRegister = false,
   failGlobalSkill = false,
   failScopedSkill = false,
+  throwingEffect = false,
 } = {}) {
   const globals = [];
-  const env = { scoped: [], notes: [], warnings: [] };
+  const env = { scoped: [], notes: [], warnings: [], effects: [] };
   let config = { speakFromAnySession };
   const sink = (target, { fail = false } = {}) => ({
     register: (definition) => {
@@ -448,13 +449,25 @@ function exposureHarness({
   // A scoped skills registry that refuses is the same half-registration as
   // `failGlobalSkill`, one layer down: the tools entry lands, the skills one
   // throws, and the rollback has to take the first one back out.
-  env.agentCtx = seam
-    ? { tools: sink(env.scoped), skills: sink(env.scoped, { fail: failScopedSkill }) }
-    : { on: () => () => {} };
-  env.otherCtx = seam ? { tools: sink(env.scoped), skills: sink(env.scoped) } : { on: () => () => {} };
-  // A fresh context *with* a working seam, for cases that need both kinds in
-  // one run (the harness's own two are both whatever `seam` asked for).
-  env.seamedCtx = () => ({ tools: sink(env.scoped), skills: sink(env.scoped) });
+  function agentContext(available) {
+    const tools = sink(env.scoped);
+    const skills = sink(env.scoped, { fail: failScopedSkill });
+    return {
+      tools,
+      // AgentLoop injects tools, not skills. Only get() may read the latter.
+      get skills() { throw new Error('cannot get property "skills" without inject'); },
+      get(name) { return available ? { tools, skills }[name] : undefined; },
+      effect(callback) {
+        if (throwingEffect) throw new Error('agent disposed');
+        const undo = callback();
+        env.effects.push(undo);
+        return undo;
+      },
+    };
+  }
+  env.agentCtx = agentContext(seam);
+  env.otherCtx = agentContext(seam);
+  env.seamedCtx = () => agentContext(true);
   env.setConfig = (next) => { config = next; };
   env.codes = () => env.notes.map((entry) => entry.code);
   env.names = () => env.scoped.map((row) => row.name).sort();
@@ -479,6 +492,12 @@ e1.exposure.attach(e1.otherCtx);
 check('a second agent gets its own registration', () => {
   assert.equal(e1.scoped.length, 4);
   assert.equal(e1.exposure.state().scoped, 2);
+  e1.effects[0]();
+  assert.equal(e1.exposure.state().scoped, 1);
+  assert.deepEqual(e1.names(), ['xiaoai-speak', 'xiaoai_speak']);
+  e1.exposure.dispose();
+  assert.equal(e1.exposure.state().scoped, 0);
+  assert.deepEqual(e1.scoped, []);
 });
 
 const e2 = exposureHarness({ seam: false });
@@ -521,82 +540,17 @@ check('dispose leaves the global layer', () => {
 });
 check('dispose takes the scoped entries back too', () => {
   assert.deepEqual(e3.names(), []);
+  assert.equal(e3.exposure.state().scoped, 0);
+  e3.effects[0]();
+  assert.equal(e3.exposure.state().scoped, 0);
 });
 
-// An agent context that offers the host's effect seam. The entries have to go
-// in through that seam, so the agent unwinding and the plugin being disabled
-// both leave nothing behind, whichever of the two runs first.
-function effectHarness({ throwingEffect = false } = {}) {
-  const scoped = [];
-  const effects = [];
-  const sink = (target) => ({
-    register: (definition) => {
-      const entry = { name: definition.name };
-      target.push(entry);
-      return () => {
-        const at = target.indexOf(entry);
-        if (at >= 0) target.splice(at, 1);
-      };
-    },
-  });
-  const exposure = createExposure({
-    ctx: { tools: sink([]), skills: sink([]) },
-    getConfig: () => ({ speakFromAnySession: false }),
-    logger: { info: () => {}, warn: () => {} },
-    diagnostics: { note: () => {} },
-    tool: () => ({ name: 'xiaoai_speak' }),
-    skill: () => ({ name: 'xiaoai-speak' }),
-  });
-  const agentCtx = {
-    tools: sink(scoped),
-    skills: sink(scoped),
-    effect: (callback, label) => {
-      if (throwingEffect) throw new Error('no effect seat here');
-      const undo = callback();
-      const row = { label, dispose: () => undo() };
-      effects.push(row);
-      return row.dispose;
-    },
-  };
-  return { exposure, scoped, effects, agentCtx };
-}
-
-const s1 = effectHarness();
-s1.exposure.attach(s1.agentCtx);
-check('the scoped entries are registered inside the agent effect', () => {
-  assert.deepEqual(s1.scoped.map((row) => row.name).sort(), ['xiaoai-speak', 'xiaoai_speak']);
-  assert.equal(s1.effects.length, 1);
-  assert.ok(s1.effects[0].label.includes('xiaoai_speak'), s1.effects[0].label);
-});
-s1.exposure.dispose();
-check('disabling the plugin takes the scoped entries back out of the agent', () => {
-  assert.deepEqual(s1.scoped, []);
-});
-s1.effects[0].dispose();
-check('the agent unwinding after the plugin unwound is not a second undo', () => {
-  assert.deepEqual(s1.scoped, []);
-});
-
-const s2 = effectHarness();
-s2.exposure.attach(s2.agentCtx);
-s2.effects[0].dispose();
-check('an agent scope that unwinds takes its entries with it', () => {
-  assert.deepEqual(s2.scoped, []);
-});
-s2.exposure.dispose();
-check('disabling the plugin after the agent unwound changes nothing', () => {
-  assert.deepEqual(s2.scoped, []);
-});
-
-const s3 = effectHarness({ throwingEffect: true });
-s3.exposure.attach(s3.agentCtx);
-check('an effect seam that throws still gets the entries, owned by the plugin', () => {
-  assert.equal(s3.scoped.length, 2);
-  assert.deepEqual(s3.effects, []);
-});
-s3.exposure.dispose();
-check('and that fallback layer is unwound when the plugin is disabled', () => {
-  assert.deepEqual(s3.scoped, []);
+check('an expired agent cannot leave unowned registrations behind', () => {
+  const expired = exposureHarness({ throwingEffect: true });
+  expired.exposure.attach(expired.agentCtx);
+  assert.deepEqual(expired.scoped, []);
+  assert.deepEqual(expired.codes(), [SCOPE_FAILED_CODE]);
+  assert.equal(expired.exposure.state().scoped, 0);
 });
 
 const e4 = exposureHarness({ speakFromAnySession: true, seam: false });
@@ -772,6 +726,12 @@ check('a preset that works reports no diagnostic', () => {
 await h11.created[0].setup(h11.agentCtx, h11.agent);
 check('the same agent is never mounted twice', () => {
   assert.equal(r11.mounts.length, 1);
+});
+const restoredCtx = { on: () => () => {} };
+await h11.created[0].setup(restoredCtx, { session: h11.agent.session, ctx: restoredCtx });
+check('a new agent scope for the same session mounts the preset again', () => {
+  assert.equal(r11.mounts.length, 2);
+  assert.equal(r11.mounts[1].agentCtx, restoredCtx);
 });
 
 // 11b: not installed — the session is still created, on the host default.
