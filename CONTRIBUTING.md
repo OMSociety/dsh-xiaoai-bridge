@@ -95,4 +95,4 @@ git log --oneline upstream/main | Select-Object -First 20
 
 ## 许可
 
-[MIT](LICENSE)。原始版权行（`Del Wang`、`coderzc`）原样保留，本仓库新增部分的版权行追加在其后（`OMSociety`）。提交即表示你同意以同一许可分发你的改动；引用第三方代码前先确认许可证兼容。
+本项目自有部分采用 [MIT-NA](LICENSE) 许可。上游代码的 MIT 许可和原始版权声明见[来源与致谢](NOTICE.md)。引用第三方代码前请确认许可证兼容。

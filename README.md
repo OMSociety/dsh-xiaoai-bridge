@@ -7,7 +7,7 @@
   <p>
     <a href="https://www.npmjs.com/package/dsh-xiaoai-bridge"><img src="https://img.shields.io/npm/v/dsh-xiaoai-bridge?label=version&color=4f6ef7" alt="version"></a>
     <a href="https://github.com/deepseek-ai/dsh"><img src="https://img.shields.io/badge/DSH-DeepSeek%20Harness-4D6BFE" alt="DSH"></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4f6ef7" alt="license"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT--NA-4f6ef7" alt="License: MIT-NA"></a>
     <a href="https://github.com/OMSociety/dsh-xiaoai-bridge/stargazers"><img src="https://img.shields.io/github/stars/OMSociety/dsh-xiaoai-bridge?color=4f6ef7" alt="stars"></a>
     <a href="https://github.com/OMSociety/dsh-xiaoai-bridge/issues"><img src="https://img.shields.io/github/issues/OMSociety/dsh-xiaoai-bridge?color=4f6ef7" alt="issues"></a>
   </p>
@@ -21,7 +21,7 @@
     <a href="#配置项说明">配置项说明</a> •
     <a href="#数据放在哪">数据放在哪</a> •
     <a href="#排错">排错</a> •
-    <a href="#许可证与作者">许可证与作者</a>
+    <a href="#许可证与致谢">许可证与致谢</a>
   </p>
 </div>
 
@@ -36,8 +36,6 @@
 - 模型也可以反过来主动开口：调 `xiaoai_speak`，让音箱念出指定的内容。
 
 仓库分两半：根目录是 **DSH 插件**（Node，`lib/`），`bridge/` 是 **桥接器**。桥接器负责设备那一侧（TCP 音频、VAD、唤醒词、语音识别、语音合成、播放闸门），插件负责 DSH 这一侧（设置页、运行状态卡、进程托管与看门狗、接口鉴权、随包技能与预设）。插件拉起桥接器进程、渲染它的配置、看住它；桥接器也能脱离插件单独跑。
-
-`bridge/` 的源码来自 [coderzc/open-xiaoai-bridge](https://github.com/coderzc/open-xiaoai-bridge)（MIT，其上游是 [Open-XiaoAI](https://github.com/idootop/open-xiaoai)），本仓库在它之上加了 DSH 后端、播报纪律、鉴权与生命周期管理。本仓库**独立演进**，不跟进上游。
 
 ## 功能概览
 
@@ -433,16 +431,11 @@ dsh plugin --profile <profile> remove dsh-xiaoai-bridge
 
 逐条变更记在 [CHANGELOG.md](CHANGELOG.md)。
 
-## 支持与致谢
+## 支持
 
 - 问题与需求走 [Issues](https://github.com/OMSociety/dsh-xiaoai-bridge/issues)，改动走 PR；顺手点个 Star 也行。
 - 开发检查脚本和桥接器测试只在源码仓库中提供。参与开发请看[贡献指南](https://github.com/OMSociety/dsh-xiaoai-bridge/blob/main/CONTRIBUTING.md)和[维护规范](https://github.com/OMSociety/dsh-xiaoai-bridge/blob/main/AGENTS.md)。
-- 桥接器的源码来自 [coderzc/open-xiaoai-bridge](https://github.com/coderzc/open-xiaoai-bridge)（MIT），它受 [Open-XiaoAI](https://github.com/idootop/open-xiaoai) 启发；刷机与客户端补丁都在上游：
-  - 刷机教程：https://github.com/idootop/open-xiaoai/blob/main/docs/flash.md
-  - Client 端安装：https://github.com/idootop/open-xiaoai/blob/main/packages/client-rust/README.md
-  - 豆包 TTS 音色列表：https://www.volcengine.com/docs/6561/1257544
-- 还用到 sherpa-onnx、onnxruntime、aiohttp、PyO3 与 maturin 这些开源项目。
 
-## 许可证与作者
+## 许可证与致谢
 
-[MIT](LICENSE)。`bridge/` 的原始版权行（`Del Wang`、`coderzc`）原样保留，本仓库新增部分的版权行追加在其后（© 2026 OMSociety）。第三方组件的许可见各自项目。
+本项目由 [OMSociety](https://github.com/OMSociety) 维护，原创及修改部分采用 [MIT-NA](LICENSE) 许可。第三方内容按各自许可使用。详见[来源与致谢](NOTICE.md)。
