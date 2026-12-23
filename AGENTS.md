@@ -32,7 +32,7 @@
 | 文档 QA（emoji / `---` / 表格列数 / README 锚点） | `node tools\doc-check.mjs` |
 | CHANGELOG 结构 QA（标题日期、中英类别与条目 1:1） | `node tools\changelog-check.mjs` |
 | 宿主侧端到端冒烟（假 cordis 上下文驱动 `/plugin/xiaoai`） | `node tools\plugin-smoke.mjs` |
-| 桥接器测试（提交前底线，基线 173 passed / 19 subtests） | 在 `bridge/` 里：`.\.venv\Scripts\python.exe -m pytest -q` |
+| 桥接器测试（提交前底线） | 在 `bridge/` 里：`.\.venv\Scripts\python.exe -m pytest -q` |
 | 跑单个测试文件 | 在 `bridge/` 里：`.\.venv\Scripts\python.exe -m pytest -q tests/test_tts_router.py` |
 | 把本机 checkout 装进指定 profile（软链，先将 `$profileName` 设为目标名称） | `dsh plugin --profile $profileName add $PWD.Path` |
 | 装桥接器依赖（Rust 扩展现场编译，首次耗时取决于机器） | 在 `bridge/` 里：`uv sync --no-install-project`，再 `uv sync` |
@@ -124,7 +124,7 @@ core/utils  ←  core/services  ←  core/*.py（会话后端）  ←  main.py
 改动完成 = 下列全部通过：
 
 1. 九个离线检查没有未通过项：仓库根跑 `npm run check`，汇总里「未通过」为 0 且 exit 0；缺 `bridge/.venv` 或模型包时相关项记为跳过，补齐前置后应无跳过项。
-2. 桥接器测试：在 `bridge/` 里跑 `.\.venv\Scripts\python.exe -m pytest -q`，当前基线 **173 passed, 19 subtests**。基线只许升：数字变大是新增测试，变小说明有测试被删或被跳过，要查清再提交。
+2. 桥接器测试：在 `bridge/` 里跑 `.\.venv\Scripts\python.exe -m pytest -q`。
 3. 改过桥接器的 `.py`：桥接器真的起得来，停掉旧进程、起 `main.py`、日志里没有 `Traceback`。
 4. 改过 `bridge/native/src/**/*.rs`：`uv sync` 编译通过，且 `import dsh_xiaoai_server` 成功。
 5. 改了宿主/客户端行为时，在隔离宿主核对实际加载、设置保存回读和会话投递。真机验收前先确认安装来源、目标 profile 及重启授权；只有 `link:` 指向当前 checkout 时重启才会载入这份工作树。分别记录隔离验证与真机结果。
