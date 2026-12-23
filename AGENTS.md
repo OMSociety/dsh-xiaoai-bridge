@@ -10,7 +10,8 @@
 
 ## 文档索引
 
-- 用法、配置项、排错表：[README.md](./README.md)
+- 安装、连接、日常使用与常见问题：[README.md](./README.md)
+- 配置项、诊断码、设备记录与接口：[参考手册](./docs/reference.md)
 - 环境要求、提交前要跑什么、写作约定：[CONTRIBUTING.md](./CONTRIBUTING.md)
 - 按改动类型查「一起改什么、跑什么」：[docs/agents/change-contract.md](./docs/agents/change-contract.md)
 - 高风险路径与症状处置：[docs/agents/risks.md](./docs/agents/risks.md)
@@ -52,7 +53,9 @@ profile 名以你的 DSH 安装为准；`uv` 不在 PATH 时用它的绝对路�
 ```
 
 - **找东西搜符号名，不要信行号**：`lib/client.js` 是手写产物。宿主半搜 `inject`、`ctx.inject(['webServer'], …)`、`DATA_DIR_NAME`、`reportHeldPorts`；浏览器半搜 `window.__ModuleLoader__.load({…})`、`BUNDLE_SLOT` / `BUNDLE_KEY`、`ctx.remote.models.catalog()`；端口搜 `SPEAKER_PORT`；诊断码表搜 `DIAGNOSTIC_CODES`。
-- 宿主半用导出声明依赖：`lib/index.js` 的 `export const inject = ['tools', 'skills', 'settings', 'credentials', 'agents']`；`webServer` 是软依赖，走同一个文件里的 `ctx.inject(['webServer'], …)` 再 `mountHttp`。浏览器半注册到席位 `plugins.bundle.config` / key `dsh-xiaoai-bridge`（= 包名）。
+- 宿主基线为 DSH `0.4.0-alpha.1`。`lib/index.js` 注入 `tools`、`skills`、`settings`、`credentials`、`agents`；`webServer` 走 `ctx.inject(['webServer'], …)` 再 `mountHttp`。浏览器半在 `plugins.bundle.config` 用包名注册，接收 `view: 'page'`，自己管理草稿。服务键为 `remote:models`，调用仍写 `ctx.remote.models.catalog()`。
+- `lib/session-target.js` 只为新会话选址：`sessionWorkspaceId`、`sessionDirectory`、`sessionCwd` 互斥，均为空时跟随注册表首项。Host 按 ID 取工作区，通过 `environments.mainDirectory(defaultEnvironmentId)` 取主目录；列表里的 `path` 是展示值。`lib/session.js` 恢复设备绑定不重新归组，实际归属取 `resolveBySession`。仅明确归档或宿主确认同一 ID 不存在才替换绑定。
+- `lib/bridge-credentials.js` 按操作解析凭据。只有托管器串行启动子进程时可以为明确未配置且可写的 API 凭据生成令牌；回调、状态查询和读取失败都不得触发写入。
 - 配置只有一个来源：`lib/config.js` 的 `DEFAULTS` + `CONFIG_SCHEMA`（Schemastery）。`<DSH_HOME>/xiaoai-bridge/config.py` 是 `lib/render-config.js` 用 `bridge/config.py` 当模板渲染出来的（原子写：临时文件 + `renameSync`），**不是**手改的对象。
 - 端口：`4399` 是 Rust 扩展里硬编码的（`bridge/native/src/server.rs` 的 `let addr = "0.0.0.0:4399";`；插件侧镜像是 `lib/ports.js` 的 `SPEAKER_PORT`）；`9092` 是桥接器 API Server 的默认端口（设置项 `apiServerPort`）。插件自己不开端口，路由挂在 DSH 的 webServer 上。
 - 设备绑定走两条环境变量：设置项 `deviceName` / `deviceHost` → `lib/process.js` 的子进程环境 → `bridge/core/dsh.py` 读的 `XIAOAI_DEVICE_NAME` / `XIAOAI_DEVICE_HOST`，设备名与 IP 随每次 `/asr` 提交回插件。改设备绑定要顺着这条链一起看，别在某一侧写死。
@@ -79,16 +82,16 @@ core/utils  ←  core/services  ←  core/*.py（会话后端）  ←  main.py
 
 | 改动 | 一起改 | 必跑 |
 |---|---|---|
-| 配置项 | `lib/config.js`（`DEFAULTS` + `CONFIG_SCHEMA`）、`lib/client.js` 中英文案、`lib/process.js` 的 `bridgeChildEnv()` 或 `lib/render-config.js` 的 `buildOverrides()`、README 配置表 | `check-config`、`check-client` |
-| 界面 | `lib/client.js` 中英两张表、README | `check-client` |
-| 诊断码 | `lib/diagnostics.js` 的 `DIAGNOSTIC_CODES`（数组顺序即展示顺序）、`lib/client.js` 文案、README 排错表 | `check-diagnostics` |
+| 配置项 | `lib/config.js`（`DEFAULTS` + `CONFIG_SCHEMA`）、`lib/client.js` 中英文案、参考手册配置表；传给桥接器的值另改 `bridgeChildEnv()` 或 `buildOverrides()` | `check-config`、`check-client` |
+| 界面 | `lib/client.js` 中英两张表、参考手册；安装与日常操作有变化时同步 README | `check-client` |
+| 诊断码 | `lib/diagnostics.js` 的 `DIAGNOSTIC_CODES`（数组顺序即展示顺序）、`lib/client.js` 文案、参考手册诊断码表 | `check-diagnostics` |
 | Agent 预设 | 根 `cordis.patch.yml` 第二条 insert（`preset-xiaoai`）；`plugins` 清单不加子代理/计划模式/`dsh-tool-ask-user` | `check-session` |
 | HTTP 路由 | `lib/http.js`（不加 CORS 头） | `check-http` |
 | 端口 | `bridge/native/src/server.rs`、`lib/ports.js`、`bridge/docker-compose.yml`，外加设备侧 `server.txt` | `check-cleanup`、`check-supervisor` |
 | 进程托管 | `lib/process.js`（接管认 pid + 命令行身份；重启预算按滑动崩溃窗口） | `check-supervisor` |
 | teardown | `lib/cleanup.js`（只在 stop 成功且端口释放时删 generated） | `check-cleanup` |
 | 主动说话 | `lib/tools.js`、`lib/auto-speak.js`、`lib/replyer.js`、`lib/speech-log.js` | `check-speak` |
-| 会话记录 | `lib/session.js` | `check-session` |
+| 工作区与会话记录 | `lib/session-target.js`、`lib/session.js`、`lib/index.js`；涉及设置时同步客户端和 HTTP 校验 | `check-session`、`check-client`、`check-http`、`plugin-smoke` |
 | TTS provider | 桥接器 `SUPPORTED_PROVIDERS` + 插件 `RENDERED_TTS_PROVIDERS` | `check-config`、`check-client`、`pytest -q tests/test_tts_router.py` |
 | 音频链路 | `bridge/core/services/audio/`（配置热生效是契约） | `pytest -q tests/test_sherpa_asr_load.py` |
 | `.rs` | 先停桥接器（`.pyd` 被占用就删不掉）再 `uv sync` | 编译通过 + `import dsh_xiaoai_server` |
@@ -124,7 +127,7 @@ core/utils  ←  core/services  ←  core/*.py（会话后端）  ←  main.py
 2. 桥接器测试：在 `bridge/` 里跑 `.\.venv\Scripts\python.exe -m pytest -q`，当前基线 **173 passed, 19 subtests**。基线只许升：数字变大是新增测试，变小说明有测试被删或被跳过，要查清再提交。
 3. 改过桥接器的 `.py`：桥接器真的起得来，停掉旧进程、起 `main.py`、日志里没有 `Traceback`。
 4. 改过 `bridge/native/src/**/*.rs`：`uv sync` 编译通过，且 `import dsh_xiaoai_server` 成功。
-5. 改了宿主/客户端行为时，重启 DSH 后在真机上核对：插件在 profile 里是 `link:` 指向本仓库的 checkout，重启即载入当前工作树，不需要重新安装。
+5. 改了宿主/客户端行为时，在隔离宿主核对实际加载、设置保存回读和会话投递。真机验收前先确认安装来源、目标 profile 及重启授权；只有 `link:` 指向当前 checkout 时重启才会载入这份工作树。分别记录隔离验证与真机结果。
 6. 改过配置键、端点或 provider：[bridge/docs/openxiaoai-voice-api.md](./bridge/docs/openxiaoai-voice-api.md)（端点）与本文件同步更新。
 
 CI（`.github/workflows/ci.yml`）在 `ubuntu-latest` 使用 Node 22 安装依赖，运行 `node scripts/check-all.mjs`（即 `npm run check`）和 `npm run check:pack`。缺少桥接器虚拟环境或模型时，`check-config`、`check-keywords` 记录为跳过。`check-supervisor` 在 Linux 通过 `/proc`、在 Windows 通过 CIM 核验进程命令行。验收时分别记录 Ubuntu CI、Windows 专项、桥接器 pytest 和真机结果。仅改文档时也执行第 1、2 条。
@@ -135,9 +138,9 @@ CI（`.github/workflows/ci.yml`）在 `ubuntu-latest` 使用 Node 22 安装依�
 
 - 改 `lib/client.js` 前想清楚：手写产物、没有 bundler，语法或席位写错只有运行时才炸。
 - 改 `lib/config.js` 时两处（`DEFAULTS` 与 `CONFIG_SCHEMA`）一起改，运行时坏值会被 `sanitizeConfig` 静默回退成默认值。
-- 改 `lib/http.js` 等于动鉴权边界：DSH 0.3.0-rc.1 的 `webServer` 负责认证，管理请求只接受处理器第三参 Peer 的所有者身份。`GET /ready` 和 `POST /asr` 独立校验插件 bearer，离线检查不能代替宿主实测。
-- `lib/exposure.js` 用 `agentCtx.get('tools')` 和 `agentCtx.get('skills')` 注册到音箱 Agent；RC.1 的 AgentLoop 没有注入 `skills`，直接读属性会抛错。缺服务时不注册、不退回全局，按需报告 `scope-registration-unavailable`。关闭全局开关只撤销全局层；释放 Agent 或插件都要清理对应注册和活动计数。`lib/session.js` 按 Agent 上下文去重预设挂载，同一会话恢复到新上下文需重挂。
-- `lib/tools.js` 的 `xiaoai_speak` 遇到参数、配置、授权或播报失败时抛错，保留诊断。RC.1 会把正常返回当作成功；同轮重复调用正常返回忽略说明。仅明确未送达或被拒收时释放本轮播报占位，回执不明时禁止重播。
+- 改 `lib/http.js` 等于动鉴权边界：`webServer` 负责认证，管理请求只接受处理器第三参 Peer 的所有者身份。`GET /ready` 和 `POST /asr` 独立校验插件 bearer，离线检查不能代替宿主实测。
+- `lib/exposure.js` 用 `agentCtx.get('tools')` 和 `agentCtx.get('skills')` 注册到音箱 Agent；未注入服务不能直接读属性。缺服务时不注册、不退回全局，按需报告 `scope-registration-unavailable`。关闭全局开关只撤销全局层；释放 Agent 或插件都要清理对应注册和活动计数。`lib/session.js` 按 Agent 上下文去重预设挂载，同一会话恢复到新上下文需重挂。
+- `lib/tools.js` 的 `xiaoai_speak` 遇到参数、配置、授权或播报失败时抛错，保留诊断。宿主会把正常返回当作成功；同轮重复调用正常返回忽略说明。仅明确未送达或被拒收时释放本轮播报占位，回执不明时禁止重播。
 - 动 `4399`、`lib/process.js`、`PlaybackGate` 或豆包凭据前，先读 [docs/agents/risks.md](./docs/agents/risks.md) 对应那一行。
 
 ## 维护

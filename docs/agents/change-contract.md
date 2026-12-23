@@ -16,7 +16,7 @@
 - `lib/config.js` 的 `DEFAULTS` 与 `CONFIG_SCHEMA` 两处一起改。
 - `lib/client.js` 的中英两张文案表都要补。
 - 值到桥接器有**两条通道**，按桥接器读它的方式选一条或两条都走：环境变量通道 = `lib/process.js` 的 `bridgeChildEnv()`（设置项到环境变量的唯一映射处；键名必须是桥接器**真正读**的那个，`LOG_LEVEL` 曾经是个看着生效的死键，桥接器读的是 `LOGLEVEL`）；渲染配置通道 = `lib/render-config.js` 的 `buildOverrides()`（写进 `<dataDir>/config.py`，键名对应 `bridge/config.py` 里的同名项）。
-- [README.md](../../README.md) 的配置表同步。
+- 同步[参考手册](../reference.md#配置项说明)的配置表；只有安装、连接、日常操作或常见问题发生变化时才改首页。
 - 跑 `node scripts\check-config.mjs` 与 `node scripts\check-client.mjs`。开关类控件会让 `check-client` 的 Switch 计数变化，那是断言在提醒你确认。
 
 ## 加 TTS provider
@@ -30,15 +30,15 @@
 ## 改界面
 
 - 直接改 `lib/client.js`（没有 bundler 兜底），中英两张表都要改。
-- 核一下 [README.md](../../README.md) 的配置项与排错表有没有要同步的行。
+- 核对[参考手册](../reference.md)的配置项与诊断码。
 - 跑 `node scripts\check-client.mjs`：它在沙箱里求值 bundle，断言 module id、`apply`/`inject`、席位注册并渲染一次组件；能拦住语法、模块形态与席位写错，**拦不住**真机上的交互与桥接器进程行为。
-- 改的若是用户看得见的行为，还要按验收标准第 5 条重启 DSH 核对。
+- 用户可见行为按验收标准第 5 条隔离验证，真机切换和重启另行确认。
 
 ## 加/改诊断码
 
 - `lib/diagnostics.js` 的 `DIAGNOSTIC_CODES`（**数组顺序就是展示顺序**，新码加在语义相邻处）。
 - `lib/client.js` 中英文案。
-- README 排错表（顺序以代码里的数组为准，别按严重程度自己排）。
+- [诊断码表](../reference.md#状态卡编码)按代码里的数组排序。
 - 跑 `node scripts\check-diagnostics.mjs`。
 - `token-not-applied` 是 `warn` 不是错误：`collectFacts()` 在 `bridgeApi.auth === 'loopback-only' && tokenConfigured` 时记一次（detail `the bridge started before the API token existed; restart the bridge to apply it`）。
 
@@ -46,13 +46,14 @@
 
 - 预设声明就在根 `cordis.patch.yml` 的第二条 insert（`id: preset-xiaoai` / `name: '@deepseek-ai/dsh-agent-preset'`，与插件本体那条在同一个 bundle 里）。
 - `plugins` 清单是 **standard 减掉一部分**：清单里**可以有终端与待办**，但**不要加回子代理/工作流、计划模式与 `dsh-tool-ask-user`**，那几样会让语音这一轮卡在没人看的界面上；沙箱与审批在宿主侧，别在预设里再声明一遍。
-- profile 里是 `link:`，改完不用重装；**新增工具**要重启 DSH 并让音箱会话新建一个（已存在的会话保留它启动时的 revision）。
-- 宿主没有 `agentPresets` 注册表、或 `agentPreset` 留空时**完全不碰注册表**；预设没装/激活失败/挂载抛错都只软降级 + 一条 `warn`（`agent-preset-missing` / `agent-preset-broken` / `agent-preset-mount-failed`），绝不因此让音箱会话不说话。
+- 核对安装来源后，在测试宿主中新建会话验证工具。`agentPresets.mount` 持有预设修订；目录上下文由宿主提供，不在预设中写 `{{cwd}}`。
+- 新会话按 `agentPreset` 选择预设，留空不指定；恢复时优先使用 `presetForSession` 读出的记录。预设没装、声明损坏或挂载失败时记 `warn`（`agent-preset-missing` / `agent-preset-broken` / `agent-preset-mount-failed`）。
 - 预设挂载按 Agent 上下文去重。同一会话恢复到新 Agent 时必须重挂；挂载失败不记为成功。跑 `node scripts\check-session.mjs`（case 11 覆盖预设解析、软降级与 resume 路径）。
 
 ## 改会话记录与历史
 
-- `lib/session.js`，跑 `node scripts\check-session.mjs`（它覆盖会话读写与 `SOURCE_KIND`）。
+- `lib/session-target.js` 负责工作区投影与新会话归属，`lib/session.js` 负责设备绑定、恢复及释放自有 AgentHandle。按 ID 归组，不能按标题或路径猜测。仅路径配置通过 `findByMainDirectory` 检查全部匹配，多个匹配必须停下让用户选择。独立目录不归组，任何目标失效都不能改用进程目录。
+- 三种目标只由宿主读取，不写入桥接器。设置页用一次 `mutate` 切换，`unset` 恢复继承值。用 `check-session` 验证新建、恢复、归档与 `SOURCE_KIND`，用 `check-client`、`check-http` 和 `node tools\plugin-smoke.mjs` 验证设置与状态。
 
 ## 改主动说话与播报
 

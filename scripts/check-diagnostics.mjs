@@ -12,6 +12,7 @@
 import { createBridgeClient } from '../lib/bridge.js';
 import { createDiagnostics, DIAGNOSTIC_CODES } from '../lib/diagnostics.js';
 import { tokenHintApplies } from '../lib/index.js';
+import { createBridgeCredentials } from '../lib/bridge-credentials.js';
 
 let failures = 0;
 
@@ -130,7 +131,7 @@ function spyLogger() {
 // 4. Every code the plugin can store is one the store knows about.
 {
   const known = new Set(DIAGNOSTIC_CODES);
-  const used = ['bridge-unreachable', 'bridge-rejected', 'bridge-error', 'bridge-timeout', 'start-failed', 'plugin-rejected', 'watchdog-gave-up', 'port-held', 'token-not-applied', 'scope-registration-unavailable', 'scope-registration-failed', 'agent-preset-missing', 'agent-preset-broken', 'agent-preset-mount-failed', 'session-archived-rebound', 'asr-model-unavailable'];
+  const used = ['bridge-unreachable', 'bridge-rejected', 'bridge-error', 'bridge-timeout', 'start-failed', 'plugin-rejected', 'watchdog-gave-up', 'port-held', 'token-not-applied', 'scope-registration-unavailable', 'scope-registration-failed', 'agent-preset-missing', 'agent-preset-broken', 'agent-preset-mount-failed', 'session-archived-rebound', 'session-target-unavailable', 'session-resume-failed', 'asr-model-unavailable'];
   for (const code of used) {
     check(`${code} is a declared code`, known.has(code));
   }
@@ -166,15 +167,80 @@ function spyLogger() {
   })());
 }
 
-// 6. `token-not-applied` promises that a restart applies the API token, so it
-//    may only be recorded while that promise is keepable. A credential store
-//    can report a token it never hands over, and then the bridge stays
-//    loopback-only through any number of restarts.
+// 6. A restart hint requires a token the store will actually hand over.
 {
   check('a loopback-only bridge with a passable token gets the restart hint', tokenHintApplies('loopback-only', true, true) === true);
   check('a bridge already honouring its token never gets the hint', tokenHintApplies('bearer', true, true) === false);
   check('a token the store only claims is not enough for the hint', tokenHintApplies('loopback-only', true, false) === false);
   check('a bridge is not hinted when the store holds nothing at all', tokenHintApplies('loopback-only', false, false) === false);
+}
+
+// 7. Ordinary HTTP reads must never create a token. Only the supervisor may
+//    provision a confirmed empty, writable slot when preparing a new child.
+function fixture(overrides = {}) {
+  const { logger, lines } = spyLogger();
+  const values = new Map();
+  const writes = [];
+  const credentials = {
+    async resolve(ref) { return values.has(ref) ? { value: values.get(ref), source: 'fixture' } : undefined; },
+    async describe(ref) { return { configured: values.has(ref), writable: true }; },
+    async set(ref, value) { writes.push(ref); values.set(ref, value); },
+    async unset(ref) { values.delete(ref); },
+    ...overrides,
+  };
+  const config = { apiServerTokenCredential: 'API_FIXTURE', doubaoAccessKeyCredential: 'VOICE_FIXTURE' };
+  const access = createBridgeCredentials({ credentials, logger }, () => config);
+  return { access, values, writes, lines };
+}
+
+function startRefused(access) {
+  return access.ensureToken().then(() => false, (err) => err.message === 'bridge API credential unavailable');
+}
+
+{
+  const { access, values, writes } = fixture();
+  check('an empty callback credential stays empty on read', await access.currentToken() === null && writes.length === 0);
+  const initial = await access.ensureToken();
+  check('first spawn provisions exactly one readable token', Boolean(initial) && writes.length === 1
+    && values.get('API_FIXTURE') === initial && await access.currentToken() === initial);
+  values.set('API_FIXTURE', 'rotated');
+  check('the next callback observes rotation', await access.currentToken() === 'rotated');
+  values.clear();
+  check('revocation fails closed without implicit re-provisioning', await access.currentToken() === null && writes.length === 1);
+  const saved = await access.writeDoubaoKey('fixture-key');
+  values.clear();
+  check('a revoked Doubao key cannot be recovered from a previous save', saved.ok && await access.currentDoubaoKey() === null);
+}
+
+const throwPrivate = async () => { throw new Error('private fixture detail'); };
+for (const [name, overrides] of [
+  ['failed read', { resolve: throwPrivate }],
+  ['failed description', { describe: throwPrivate }],
+  ['configured but unreadable token', { describe: async () => ({ configured: true, writable: true }) }],
+  ['read-only slot', { describe: async () => ({ configured: false, writable: false }) }],
+  ['malformed read', { resolve: async () => ({ value: '' }) }],
+  ['write without readable result', { set: async () => {} }],
+]) {
+  const { access, writes, lines } = fixture(overrides);
+  check(`${name} refuses startup without persisting a secret or exposing errors`,
+    await startRefused(access) && writes.length === 0 && !lines.join().includes('private fixture detail'));
+}
+
+{
+  const { access, lines } = fixture({ resolve: throwPrivate, set: throwPrivate, unset: throwPrivate });
+  check('a failed callback read fails closed', await access.currentToken() === null && await access.currentDoubaoKey() === null);
+  const { access: unwritable } = fixture({ set: throwPrivate });
+  check('a failed provisioning write refuses startup', await startRefused(unwritable));
+  const saved = await access.writeDoubaoKey('fixture-key');
+  const cleared = await access.clearDoubaoKey();
+  check('credential errors stay out of logs and responses', !saved.ok && !cleared.ok
+    && !JSON.stringify([saved, cleared, lines]).includes('private fixture detail'));
+}
+
+// 8. Dispose while the credential service is still resolving the startup read.
+{
+  const { access, writes } = fixture({ async resolve() { access.dispose(); } });
+  check('a released plugin cannot complete startup or provision a token', await startRefused(access) && writes.length === 0);
 }
 
 if (failures > 0) {

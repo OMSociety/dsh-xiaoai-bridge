@@ -1,15 +1,7 @@
 /**
  * Focused check for lib/session.js.
  *
- * The point of this script is the `{{model}}` regression: an agent created
- * without `agentOptions` and a model-selection `setup` never gets a
- * provider/model, the deployment persona's template then fails to assemble, and
- * the very first turn dies before any request is sent:
- *
- *   prompt variable "{{model}}" has no value for this assembly
- *   (section "deployment:persona-prefix")
- *
- * Nothing in the DSH UI shows that failure, so it is asserted here instead.
+ * Exercise Agent creation, recovery, ownership, and disposal with Host entities.
  *
  * Run: node scripts/check-session.mjs
  */
@@ -17,6 +9,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { sanitizeConfig } from '../lib/config.js';
+import { workspaceSnapshot } from '../lib/session-target.js';
+import { workspaceRegistry } from './workspace-fixture.mjs';
 
 const { createSessionBridge, SOURCE_KIND } = await import(new URL('../lib/session.js', import.meta.url).href);
 const { createExposure, SCOPE_UNAVAILABLE_CODE, SCOPE_FAILED_CODE } = await import(
@@ -31,19 +26,18 @@ const logger = {
 };
 
 /** Build a host-shaped ctx whose single device is a live agent. */
-function harness({ withDefaultModel = true, workspacePath, presetRegistry, resumable = false, archivedSessionIds } = {}) {
+function harness({ withDefaultModel = true, presetRegistry, resumable = false,
+  archivedSessionIds, registry = workspaceRegistry([['w1', 'Studio', process.cwd()]], archivedSessionIds) } = {}) {
   const created = [];
   const inbox = [];
   const renames = [];
-  const agentCtxHandlers = [];
-  const attached = [];
+  const attached = registry?.attached;
   const resumed = [];
   // Which conversation's handle was disposed, in order. The session id is read
   // when the handle is built, not when it is disposed: a rebound handle outlives
   // the id the shared `agent` object carries by then.
   const disposals = [];
   let live = null;
-  let resumeCalls = 0;
 
   // A real Agent carries its own `ctx`; the bridge hands that context to the
   // scope hook so an agent that is already running still gets its registration.
@@ -53,7 +47,6 @@ function harness({ withDefaultModel = true, workspacePath, presetRegistry, resum
     // The host's registry.get(id) returns the Agent, not the create handle.
     get: (id) => (live && live.agent.session.id === id ? live.agent : null),
     resume: async (options) => {
-      resumeCalls += 1;
       if (!resumable) throw new Error('no persisted session');
       resumed.push(options);
       agent.session.id = options.resumeSessionId;
@@ -77,30 +70,13 @@ function harness({ withDefaultModel = true, workspacePath, presetRegistry, resum
         return withDefaultModel ? { currentSelection: () => ({ provider: 'stub-provider', model: 'stub-model' }) } : undefined;
       }
       if (name === 'sessionTitle') return { rename: (session, label) => { renames.push({ id: session?.id, label }); } };
-      if (name === 'workspaceRegistry' && (workspacePath !== undefined || archivedSessionIds !== undefined)) {
-        const entry = {
-          path: workspacePath,
-          attachSession: async (sessionId) => { attached.push({ path: workspacePath, sessionId }); },
-        };
-        return {
-          list: () => (workspacePath === undefined ? [] : [entry]),
-          // Async on the host (it canonicalizes the path first): a fake that
-          // answers synchronously would hide a missing `await`.
-          resolveByPath: async (path) => (path === workspacePath ? entry : undefined),
-          // A live getter on the host, not a snapshot: the plugin must read it
-          // at reuse time, because the user can archive a conversation while the
-          // plugin is running.
-          archivedSessionIds: archivedSessionIds ?? [],
-        };
-      }
+      if (name === 'workspaceRegistry') return registry;
       return undefined;
     },
     on: () => () => {},
   };
   return {
-    ctx, agents, created, inbox, renames, agent, agentCtx, agentCtxHandlers, attached, resumed, disposals,
-    get live() { return live; },
-    get resumeCalls() { return resumeCalls; },
+    ctx, agents, created, inbox, renames, agent, agentCtx, attached, resumed, disposals,
   };
 }
 
@@ -131,27 +107,14 @@ check('agent is created with agentOptions provider/model', () => {
   assert.equal(h1.created.length, 1);
   assert.deepEqual(h1.created[0].agentOptions, { provider: 'stub-provider', model: 'stub-model' });
 });
-check('agent is created with a setup hook', () => {
-  assert.equal(typeof h1.created[0].setup, 'function');
+check('the preset uses host directory context, not an undeclared variable', () => {
+  assert.doesNotMatch(readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8'), /\{\{cwd\}\}/);
 });
-// DSH refuses to serve a session whose header has no `cwd` (the GUI then shows
-// "历史加载失败"), and the deployment persona's `{{cwd}}` variable has no value.
-// Both symptoms come from an empty `meta.cwd`, so it must never be empty.
 check('agent is created with an absolute working directory', () => {
   const cwd = h1.created[0].meta?.cwd;
   assert.equal(typeof cwd, 'string');
   assert.ok(cwd.length > 0, 'meta.cwd was empty');
   assert.ok(isAbsolute(cwd), `meta.cwd is not absolute: ${cwd}`);
-});
-const setupHandlers = [];
-h1.created[0].setup({ on: (event, handler) => { setupHandlers.push([event, handler]); return () => {}; } });
-const assemblyListener = setupHandlers.find(([event]) => event === 'system-prompt/assemble');
-const assembled = await assemblyListener[1](undefined, undefined, async () => ({ variables: {} }));
-check('setup registers a system-prompt/assemble listener', () => {
-  assert.ok(assemblyListener, 'no system-prompt/assemble listener was registered');
-});
-check('that listener injects provider/model so {{model}} renders', () => {
-  assert.deepEqual(assembled.variables, { provider: 'stub-provider', model: 'stub-model' });
 });
 check('message carries the block content and the owned source kind', () => {
   assert.equal(h1.inbox.length, 1);
@@ -207,9 +170,7 @@ check('empty text is refused', () => {
   assert.equal(h3.created.length, 0);
 });
 
-// --- case 4: a version 1 store points at a cwd-less session -----------------
-// Such a session is on disk and valid, but the host's session controller
-// refuses to serve it (`session/not-found`), so the old link must not be reused.
+// --- case 4: never infer that a session was deleted from the store version ---
 console.log('case 4: legacy device store');
 const legacyDir = mkdtempSync(join(tmpdir(), 'xiaoai-session-legacy-'));
 const legacySessionId = 'session-95b1abb2-f868-43a3-8ead-a3651adc44dd';
@@ -225,15 +186,15 @@ writeFileSync(join(legacyDir, 'devices.json'), `${JSON.stringify({
     updatedAt: 2,
   }],
 }, null, 2)}\n`, 'utf8');
-const h4 = harness();
+const h4 = harness({ resumable: true });
 const bridge4 = createSessionBridge({ ctx: h4.ctx, getConfig: () => ({}), dataDir: legacyDir, logger });
 const result4 = await bridge4.deliver({ host: '192.168.1.191', name: '小爱音箱', text: '你好' });
-check('a legacy session id is retired instead of resumed', () => {
+check('a resumable legacy session and its owner survive a store upgrade', () => {
   assert.equal(result4.ok, true);
-  assert.notEqual(result4.sessionId, legacySessionId);
-  assert.match(result4.sessionId, /^session-/);
-  assert.equal(h4.resumeCalls, 0);
-  assert.equal(h4.created.length, 1);
+  assert.equal(result4.sessionId, legacySessionId);
+  assert.equal(h4.resumed.length, 1);
+  assert.equal(h4.created.length, 0);
+  assert.deepEqual(h4.attached, []);
 });
 await new Promise((resolve) => { setTimeout(resolve, 400); });
 check('the upgraded store is written back as version 2', () => {
@@ -247,165 +208,135 @@ check('a legacy record keeps its utterance count and name', () => {
   assert.equal(stored.devices[0].utterances, 6);
 });
 
-// --- case 5: the working directory falls back to a host workspace -----------
-console.log('case 5: workspace directory fallback');
-const workspaceDir = mkdtempSync(join(tmpdir(), 'xiaoai-session-workspace-'));
-const h5 = harness({ workspacePath: workspaceDir });
-const bridge5 = createSessionBridge({ ctx: h5.ctx, getConfig: () => ({}), dataDir, logger });
-await bridge5.deliver({ host: '192.168.1.193', text: '你好' });
-check('an unconfigured sessionCwd uses the host workspace', () => {
-  assert.equal(h5.created[0].meta.cwd, workspaceDir);
+console.log('cases 5–8: workspace identity, ownership and safe failure');
+const workspaceDir = mkdtempSync(join(dataDir, 'main-'));
+const configuredDir = mkdtempSync(join(dataDir, 'other-'));
+const shared = workspaceRegistry([['a', 'Studio', workspaceDir, configuredDir], ['b', 'Studio', workspaceDir]]);
+const single = workspaceRegistry([['a', 'Studio', workspaceDir, configuredDir]]);
+const empty = workspaceRegistry();
+const unavailable = { ...empty, list() { throw new Error('starting'); } };
+check('settings distinguish empty, unavailable and duplicate groups', () => {
+  const snapshot = (registry) => workspaceSnapshot(harness({ registry }).ctx);
+  assert.deepEqual(snapshot(shared).workspaces, ['a', 'b'].map(id => ({ id, title: 'Studio', path: workspaceDir })));
+  assert.deepEqual(snapshot(empty), { workspaces: [], workspaceRegistryReady: true });
+  assert.deepEqual(snapshot(unavailable), { workspaces: [], workspaceRegistryReady: false });
 });
-// A sidebar group is a workspace plus the sessions explicitly attached to it:
-// the host never infers membership from cwd, and it refuses to attach a session
-// whose cwd is not exactly the workspace path.
-check('a session created in a workspace directory is attached to it', () => {
-  assert.deepEqual(h5.attached, [{ path: workspaceDir, sessionId: h5.created[0].sessionId }]);
-});
-
-// --- case 6: an explicit sessionCwd wins over the host workspace ------------
-console.log('case 6: configured sessionCwd');
-const configuredDir = mkdtempSync(join(tmpdir(), 'xiaoai-session-configured-'));
-const h6 = harness({ workspacePath: workspaceDir });
-const bridge6 = createSessionBridge({
-  ctx: h6.ctx,
-  getConfig: () => ({ sessionCwd: configuredDir }),
-  dataDir,
-  logger,
-});
-await bridge6.deliver({ host: '192.168.1.194', text: '你好' });
-check('the configured sessionCwd is used verbatim', () => {
-  assert.equal(h6.created[0].meta.cwd, configuredDir);
-});
-// Sub-directory of the workspace, or a directory nobody registered: the host
-// would refuse the attach, so the plugin does not even try.
-check('a session outside every workspace stays ungrouped', () => {
-  assert.deepEqual(h6.attached, []);
-});
-
-// --- case 7: a relative sessionCwd is refused, not passed through -----------
-console.log('case 7: relative sessionCwd');
-const h7 = harness({ workspacePath: workspaceDir });
-const bridge7 = createSessionBridge({
-  ctx: h7.ctx,
-  getConfig: () => ({ sessionCwd: 'relative/path' }),
-  dataDir,
-  logger,
-});
-await bridge7.deliver({ host: '192.168.1.195', text: '你好' });
-check('a relative sessionCwd falls back instead of being handed to the host', () => {
-  assert.equal(h7.created[0].meta.cwd, workspaceDir);
-  assert.ok(warnings.some((line) => line.includes('sessionCwd must be an absolute path')), warnings.join(' | '));
-});
-
-// --- case 8: the project groups the settings page offers --------------------
-// The page lists these instead of accepting a typed path, because the host
-// groups a session only when its cwd is exactly a workspace path.
-console.log('case 8: project groups for the settings page');
-function bridgeWithRegistry(registry) {
-  const ctx = {
-    get(name) {
-      return name === 'workspaceRegistry' ? registry : undefined;
-    },
-    on: () => () => {},
-  };
-  return createSessionBridge({ ctx, getConfig: () => ({}), dataDir, logger });
+async function scenario(registry, config, { existing, prepare } = {}) {
+  const dir = mkdtempSync(join(dataDir, 'scenario-'));
+  if (existing) writeFileSync(join(dir, 'devices.json'), JSON.stringify({
+    version: 2, devices: [{ key: 'speaker', sessionId: existing, utterances: 42, titleLabel: 'speaker', name: 'speaker' }],
+  }));
+  const h = harness({ registry, resumable: true });
+  const notes = [];
+  const bridge = createSessionBridge({ ctx: h.ctx, getConfig: () => config, dataDir: dir, logger,
+    diagnostics: { note: (entry) => notes.push(entry) } });
+  prepare?.(h);
+  const result = await bridge.deliver({ host: 'speaker', text: 'hello' });
+  const record = bridge.list()[0];
+  await bridge.dispose();
+  const stored = JSON.parse(readFileSync(bridge.storePath, 'utf8')).devices[0];
+  return { h, result, record, stored, notes };
 }
-
-check('the registry rows are reduced to id/path/title', () => {
-  const bridge = bridgeWithRegistry({
-    list: () => [
-      { id: 'w1', path: 'D:\\WorkSpace', title: 'WorkSpace' },
-      { id: 'w2', path: '  D:\\Other  ', title: '   ' },
-      { id: 'w3', path: '   ', title: 'no path at all' },
-      { id: 'w4' },
-      null,
-      'not a row',
-    ],
+for (const [label, registry, config, owner, cwd] of [
+  ['default follows registry order, even for duplicates', shared, {}, 'a', workspaceDir],
+  ['ID wins for identical titles and paths', shared, { sessionWorkspaceId: 'b' }, 'b', workspaceDir],
+  ['standalone path never implies ownership', shared, { sessionDirectory: workspaceDir }, null, workspaceDir],
+  ['standalone works without any workspace', empty, { sessionDirectory: configuredDir }, null, configuredDir],
+  ['legacy unique match', single, { sessionCwd: workspaceDir }, 'a', workspaceDir],
+  ['a secondary resource is not a main directory', single, { sessionCwd: configuredDir }, null, configuredDir],
+]) {
+  const { h, result, record, stored } = await scenario(registry, config);
+  check(label, () => {
+    assert.equal(result.ok, true);
+    assert.equal(h.created[0].meta.cwd, cwd);
+    assert.equal(registry.resolveBySession(result.sessionId)?.id ?? null, owner);
+    assert.equal(record.workspaceId, owner);
+    assert.ok(!('workspaceId' in stored));
   });
-  assert.deepEqual(bridge.workspaceGroups(), [
-    { id: 'w1', path: 'D:\\WorkSpace', title: 'WorkSpace' },
-    { id: 'w2', path: 'D:\\Other', title: '' },
-  ]);
+}
+shared.get('b').title = 'Renamed';
+await shared.environments.setResources('env-b', [{ kind: 'dir', path: configuredDir }]);
+const moved = await scenario(shared, { sessionWorkspaceId: 'b' });
+check('rename and change of main directory keep the same workspace ID', () => {
+  assert.equal(moved.record.workspaceId, 'b');
+  assert.equal(moved.h.created[0].meta.cwd, configuredDir);
 });
-
-check('a host without a workspace registry offers no groups', () => {
-  assert.deepEqual(bridgeWithRegistry(undefined).workspaceGroups(), []);
-});
-
-check('a registry that throws does not break the settings page', () => {
-  const bridge = bridgeWithRegistry({
-    list: () => {
-      throw new Error('registry is not ready');
-    },
+await shared.environments.setResources('env-b', [{ kind: 'dir', path: workspaceDir }]);
+for (const [label, registry, config] of [
+  ['legacy ambiguity', shared, { sessionCwd: workspaceDir }],
+  ['deleted ID', shared, { sessionWorkspaceId: 'gone' }],
+  ['missing directory', workspaceRegistry([['c', 'Gone', join(workspaceDir, 'gone')]]), {}],
+  ['not a directory', shared, { sessionDirectory: bridge1.storePath }],
+  ['no workspace', empty, {}],
+  ['registry absent', null, {}],
+  ['registry not ready', unavailable, {}],
+  ['relative legacy path', single, { sessionCwd: 'relative/path' }],
+  ['malformed ID in stored config', single, sanitizeConfig({ sessionWorkspaceId: 42 }).value],
+  ['conflicting persisted targets', shared, { sessionDirectory: workspaceDir, sessionWorkspaceId: 'b' }],
+]) {
+  const { h, result } = await scenario(registry, config);
+  check(`${label} cannot start an Agent elsewhere`, () => {
+    assert.equal(result.ok, false);
+    assert.equal(h.created.length, 0);
+    assert.equal(h.inbox.length, 0);
   });
-  assert.deepEqual(bridge.workspaceGroups(), []);
+}
+shared.archivedSessionIds.push('session-somebody-else');
+shared.owners.set('session-owned', shared.get('a'));
+for (const existing of ['session-owned', 'session-free']) {
+  const count = shared.attached.length;
+  const { record, stored, result } = await scenario(shared, { sessionWorkspaceId: 'b' }, { existing });
+  check(`resume leaves ${existing} where it is`, () => {
+    assert.equal(result.sessionId, existing);
+    assert.equal(record.workspaceId, existing === 'session-owned' ? 'a' : null);
+    assert.equal(shared.attached.length, count);
+    assert.equal(stored.utterances, 43);
+  });
+}
+for (const [name, sessionId, replace] of [
+  ['SessionPersistenceNotFoundError', 'session-old', true],
+  ['SessionPersistenceNotFoundError', 'session-other', false],
+  ['SessionAlreadyOwnedError', 'session-old', false],
+  ['SessionFormatError', 'session-old', false],
+]) {
+  const { result, stored, h } = await scenario(single, {}, { existing: 'session-old', prepare({ agents }) {
+    agents.resume = async () => { throw Object.assign(new Error('storage'), { name, sessionId }); };
+  } });
+  check(`only confirmed absence replaces a binding: ${name} ${sessionId}`, () => {
+    assert.equal(result.ok, replace);
+    assert.equal(stored.sessionId, replace ? result.sessionId : 'session-old');
+    assert.equal(h.created.length, replace ? 1 : 0);
+  });
+}
+const broken = workspaceRegistry([['a', 'Studio', workspaceDir]], ['session-archived']);
+broken.get('a').attachSession = async () => { throw new Error('workspace removed'); };
+const failed = await scenario(broken, {}, { existing: 'session-archived' });
+check('failed attachment after archival releases the handle and keeps the previous binding', () => {
+  assert.equal(failed.result.ok, false);
+  assert.equal(failed.stored.sessionId, 'session-archived');
+  assert.equal(failed.h.inbox.length, 0);
+  assert.deepEqual(failed.h.disposals, [failed.h.created[0].sessionId]);
 });
 
-// --- case 9: the speaker agent's own scope carries the registration ---------
-// A voice conversation and a desktop chat share one tool registry, so the tool
-// belongs in the speaker agent's layer, which the bridge reaches through the
-// agent setup hook. Both the create path and the reused-agent path must announce
-// that context.
 console.log('case 9: agent scope hook');
-const h9 = harness();
-const scoped9 = [];
-const bridge9 = createSessionBridge({
-  ctx: h9.ctx,
-  getConfig: () => ({}),
-  dataDir,
-  logger,
-  onAgentScope: (agentCtx, agent) => { scoped9.push({ agentCtx, agent }); },
-});
-await bridge9.deliver({ host: '192.168.1.196', text: '你好' });
-check('a freshly created agent is announced to the scope hook', () => {
-  assert.equal(scoped9.length, 1);
-  assert.equal(scoped9[0].agentCtx, h9.agentCtx);
-});
-const setup9 = [];
-const joinCtx = { on: (event, handler) => { setup9.push([event, handler]); return () => {}; } };
-// `setup` is async because a preset mount is awaited in it (lib/session.js), so
-// the hook is awaited here the way the host awaits it.
-await h9.created[0].setup(joinCtx);
-check('setup hands the agent context to the scope hook', () => {
-  assert.equal(scoped9.length, 2);
-  assert.equal(scoped9[1].agentCtx, joinCtx);
-});
-check('adding the scope hook keeps the model listener', () => {
-  assert.ok(
-    setup9.some(([event]) => event === 'system-prompt/assemble'),
-    setup9.map(([event]) => event).join(' | '),
-  );
-});
-await bridge9.deliver({ host: '192.168.1.196', text: '再来一句' });
-check('a reused live agent is announced again', () => {
-  assert.equal(h9.created.length, 1);
-  assert.equal(scoped9.length, 3, `scope hook ran ${scoped9.length} times`);
-  assert.equal(scoped9[2].agentCtx, h9.agentCtx);
-});
-
-// The scope hook must not depend on the model-selection seam: a host that
-// offers no default model is exactly where a dropped registration would hide.
-console.log('case 9b: no default model, scope hook still installed');
-const h9b = harness({ withDefaultModel: false });
-const scoped9b = [];
-const bridge9b = createSessionBridge({
-  ctx: h9b.ctx,
-  getConfig: () => ({}),
-  dataDir,
-  logger,
-  onAgentScope: (agentCtx) => { scoped9b.push(agentCtx); },
-});
-await bridge9b.deliver({ host: '192.168.1.197', text: '你好' });
-check('the setup hook survives the missing model selection', () => {
-  assert.equal(typeof h9b.created[0].setup, 'function');
-  assert.equal('agentOptions' in h9b.created[0], false);
-});
-const probe = { on: () => () => {} };
-await h9b.created[0].setup(probe);
-check('the scope hook ran for the model-less host', () => {
-  assert.ok(scoped9b.includes(probe), 'the scope hook was not called');
-});
+for (const withDefaultModel of [true, false]) {
+  const h = harness({ withDefaultModel });
+  const scopes = [], events = [];
+  const bridge = createSessionBridge({
+    ctx: h.ctx, getConfig: () => ({}), dataDir: mkdtempSync(join(dataDir, 'scope-')), logger,
+    onAgentScope: (scope) => scopes.push(scope),
+  });
+  const setupCtx = { on(event) { events.push(event); return () => {}; } };
+  await bridge.deliver({ host: 'speaker', text: '你好' });
+  await h.created[0].setup(setupCtx, h.agent);
+  await bridge.deliver({ host: 'speaker', text: '再来一句' });
+  check(`setup and reuse expose the agent scope (default model: ${withDefaultModel})`, () => {
+    assert.equal(h.created.length, 1);
+    assert.deepEqual(scopes, [h.agentCtx, setupCtx, h.agentCtx]);
+    assert.ok(!events.includes('system-prompt/assemble'));
+  });
+  await bridge.dispose();
+}
 
 // --- case 10: the exposure manager itself -----------------------------------
 // The host decides which layer a registration lands in from the *calling*
@@ -677,23 +608,21 @@ const presetDir = mkdtempSync(join(tmpdir(), 'xiaoai-preset-check-'));
 /** A preset registry shaped like the host's; records what it is asked to do. */
 function presetRegistry({ behavior = 'ok' } = {}) {
   const mounts = [];
-  const leases = [];
   return {
     mounts,
-    leases,
     registry: {
       resolve: async (id) => {
         if (behavior === 'missing') throw new Error(`unknown agent preset "${id}"`);
         if (behavior === 'broken') return { id, broken: { message: 'row 3 has no bundle' } };
         return { id };
       },
-      acquireScope: async (id) => ({ id, [Symbol.asyncDispose]: async () => { leases.push(id); } }),
+      presetForSession: (session) => session.header?.agentPreset,
       mount: async (agentCtx, id) => { mounts.push({ agentCtx, id }); },
     },
   };
 }
 
-// 11a: a working preset — header, mount, lease, and what /health reports.
+// 11a: a working preset — header, mount and what /health reports.
 const notes11 = [];
 const r11 = presetRegistry();
 const h11 = harness({ presetRegistry: r11.registry });
@@ -713,9 +642,6 @@ check('the conversation is created inside the configured preset', () => {
 await h11.created[0].setup(h11.agentCtx, h11.agent);
 check('the preset is mounted onto the agent scope', () => {
   assert.deepEqual(r11.mounts, [{ agentCtx: h11.agentCtx, id: 'xiaoai' }]);
-});
-check('the revision lease is released once the agent exists', () => {
-  assert.deepEqual(r11.leases, ['xiaoai']);
 });
 check('health reports what the preset resolved to', () => {
   assert.deepEqual(bridge11.presetState(), { configured: 'xiaoai', resolved: 'xiaoai', reason: null });
@@ -842,99 +768,31 @@ check('a resumed conversation carries the preset through setup', () => {
   assert.equal('meta' in h11f.resumed[0], false);
   assert.equal(typeof h11f.resumed[0].setup, 'function');
 });
+h11f.agent.session.header = { agentPreset: 'saved' };
 await h11f.resumed[0].setup(h11f.agentCtx, h11f.agent);
-check('the resumed agent gets the mount too', () => {
-  assert.deepEqual(r11f.mounts, [{ agentCtx: h11f.agentCtx, id: 'xiaoai' }]);
+check('the resumed agent keeps its recorded preset despite a configuration change', () => {
+  assert.deepEqual(r11f.mounts, [{ agentCtx: h11f.agentCtx, id: 'saved' }]);
+  assert.equal(bridge11f.presetState().resolved, 'saved');
 });
 
-// --- case 12: a bound conversation the user archived ------------------------
-// DSH archives a conversation instead of deleting it, and the host's
-// archived-session gate then refuses every model step proposed for it: a
-// follow-up is accepted by `agent.followup()` and the loop ends `blocked`
-// without a request, so the speaker goes silent while the plugin keeps believing
-// it still has a conversation. The binding has to be retired on the next
-// delivery, and the archive reported instead of swallowed.
-console.log('case 12: archived conversation');
-const archivedDir = mkdtempSync(join(tmpdir(), 'xiaoai-session-archived-'));
-const archivedSessionId = 'session-3d0f1e6c-7a41-4c62-9c1f-2f6a3f6f9c11';
-writeFileSync(join(archivedDir, 'devices.json'), `${JSON.stringify({
-  version: 2,
-  devices: [{
-    key: '192.168.1.205',
-    host: '192.168.1.205',
-    name: '小爱音箱',
-    sessionId: archivedSessionId,
-    utterances: 3,
-    createdAt: 1,
-    updatedAt: 2,
-    titleLabel: '小爱音箱',
-  }],
-}, null, 2)}\n`, 'utf8');
-const notes12 = [];
-// `resumable: true` on purpose: a resume would succeed, so a resumed session
-// here would prove the archive check was skipped rather than that it failed.
-const h12 = harness({ archivedSessionIds: [archivedSessionId], resumable: true });
-const bridge12 = createSessionBridge({
-  ctx: h12.ctx,
-  getConfig: () => ({}),
-  dataDir: archivedDir,
-  logger,
-  diagnostics: { note: (entry) => { notes12.push(entry); } },
-});
-const result12 = await bridge12.deliver({ host: '192.168.1.205', name: '小爱音箱', text: '你好' });
-check('an archived conversation is neither reused nor resumed', () => {
-  assert.equal(result12.ok, true);
-  assert.equal(h12.resumeCalls, 0);
-  assert.equal(h12.created.length, 1);
-  assert.notEqual(result12.sessionId, archivedSessionId);
-  assert.match(result12.sessionId, /^session-/);
-});
-check('the archive is reported once, as a warning naming the old conversation', () => {
-  assert.deepEqual(notes12.map((entry) => entry.code), ['session-archived-rebound']);
-  assert.equal(notes12[0].level, 'warn');
-  assert.match(notes12[0].detail, new RegExp(archivedSessionId));
-});
-await new Promise((resolve) => { setTimeout(resolve, 400); });
-check('the store points at the new conversation', () => {
-  const stored = JSON.parse(readFileSync(join(archivedDir, 'devices.json'), 'utf8'));
-  assert.equal(stored.devices[0].sessionId, result12.sessionId);
-  assert.equal(stored.devices[0].utterances, 4);
-});
-check('the new conversation is titled again', () => {
-  assert.deepEqual(h12.renames, [{ id: result12.sessionId, label: '小爱音箱' }]);
-});
-// A conversation that is *not* archived still resumes: the check is about the
-// archive, not about preferring a fresh session.
-writeFileSync(join(archivedDir, 'devices.json'), `${JSON.stringify({
-  version: 2,
-  devices: [{
-    key: '192.168.1.205',
-    host: '192.168.1.205',
-    name: '小爱音箱',
-    sessionId: 'session-still-here',
-    utterances: 4,
-    createdAt: 1,
-    updatedAt: 2,
-    titleLabel: '小爱音箱',
-  }],
-}, null, 2)}\n`, 'utf8');
-const h12b = harness({ archivedSessionIds: ['session-somebody-else'], resumable: true });
-const bridge12b = createSessionBridge({ ctx: h12b.ctx, getConfig: () => ({}), dataDir: archivedDir, logger });
-const result12b = await bridge12b.deliver({ host: '192.168.1.205', name: '小爱音箱', text: '你好' });
-check('an unarchived conversation is still resumed', () => {
-  assert.equal(result12b.sessionId, 'session-still-here');
-  assert.equal(h12b.resumeCalls, 1);
-  assert.equal(h12b.created.length, 0);
+// An archive must override an otherwise resumable binding, including after a restart.
+const archived = workspaceRegistry([['a', 'First', workspaceDir], ['b', 'Second', configuredDir]], ['session-old']);
+const rebound = await scenario(archived, { sessionWorkspaceId: 'b' }, { existing: 'session-old' });
+check('archive rebinds to the configured workspace and retitles without resetting history', () => {
+  const { h, result, record, stored, notes } = rebound;
+  assert.equal(h.resumed.length, 0);
+  assert.equal(result.ok, true);
+  assert.notEqual(result.sessionId, 'session-old');
+  assert.equal(record.workspaceId, 'b');
+  assert.equal(h.created[0].meta.cwd, configuredDir);
+  assert.equal(stored.sessionId, result.sessionId);
+  assert.equal(stored.utterances, 43);
+  assert.deepEqual(h.renames, [{ id: result.sessionId, label: 'speaker' }]);
+  assert.deepEqual(notes.map(n => n.code), ['session-archived-rebound']);
+  assert.equal(notes[0].level, 'warn');
+  assert.match(notes[0].detail, /session-old/);
 });
 
-// --- case 13: the handle a rebind leaves behind -----------------------------
-// R4-4: when a bound conversation is archived, the record is pointed at a new
-// conversation while the old handle is simply dropped from the map — nothing
-// gives it back to the host, so its loop stays registered (and the handle itself
-// unreachable) until the plugin is disposed. The leak only surfaces when the
-// same bridge both created the old conversation and then rebinds away from it,
-// which is why case 12 cannot see it: that bridge never tracked the archived
-// conversation in the first place.
 console.log('case 13: rebinding releases the old handle');
 const rebindDir = mkdtempSync(join(tmpdir(), 'xiaoai-session-rebind-'));
 const archivedLive = [];
@@ -945,9 +803,6 @@ const first13 = await bridge13.deliver({ host: '192.168.1.206', name: '小爱音
 // hands back the same array reference on every read, like the host's live getter.
 archivedLive.push(first13.sessionId);
 const second13 = await bridge13.deliver({ host: '192.168.1.206', name: '小爱音箱', text: '你好' });
-// `retire` disposes on a later microtask on purpose (a rebind is on the
-// utterance's critical path), so give it one turn before asserting.
-await new Promise((resolve) => { setTimeout(resolve, 0); });
 check('the rebound delivery is a new conversation', () => {
   assert.equal(second13.ok, true);
   assert.notEqual(second13.sessionId, first13.sessionId);
@@ -1006,28 +861,18 @@ await bridge1.dispose();
 await bridge2.dispose();
 await bridge3.dispose();
 await bridge4.dispose();
-await bridge5.dispose();
-await bridge6.dispose();
-await bridge7.dispose();
-await bridge9.dispose();
-await bridge9b.dispose();
 await bridge11.dispose();
 await bridge11b.dispose();
 await bridge11c.dispose();
 await bridge11d.dispose();
 await bridge11e.dispose();
 await bridge11f.dispose();
-await bridge12.dispose();
-await bridge12b.dispose();
 await bridge13.dispose();
 await bridge14.dispose();
 await bridge15.dispose();
 rmSync(dataDir, { recursive: true, force: true });
 rmSync(legacyDir, { recursive: true, force: true });
-rmSync(workspaceDir, { recursive: true, force: true });
-rmSync(configuredDir, { recursive: true, force: true });
 rmSync(presetDir, { recursive: true, force: true });
-rmSync(archivedDir, { recursive: true, force: true });
 rmSync(rebindDir, { recursive: true, force: true });
 rmSync(hostDir, { recursive: true, force: true });
 

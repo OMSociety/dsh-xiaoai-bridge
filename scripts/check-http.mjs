@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mountHttp, sameOrigin as sameOriginOf } from '../lib/http.js';
 import { createSessionBridge } from '../lib/session.js';
+import { workspaceRegistry } from './workspace-fixture.mjs';
 import { createBridgeClient } from '../lib/bridge.js';
 import { DEFAULTS } from '../lib/config.js';
 
@@ -440,6 +441,7 @@ async function main() {
     let hostCreateCalls = 0;
     const failingHost = {
       get(name) {
+        if (name === 'workspaceRegistry') return workspaceRegistry([['test', 'Test', sessionDir]]);
         if (name === 'agents') {
           return {
             get: () => null,
@@ -587,7 +589,7 @@ async function main() {
   // ---------------------------------------------------------------- /config
   section('config: a write is validated before the settings seam sees it');
   {
-    const guarded = makeDeps();
+    const guarded = makeDeps({ config: () => ({ ...DEFAULTS, sessionWorkspaceId: 'old' }) });
     handler = captureHandler(guarded.deps, port).handler;
     const write = (payload) =>
       request(port, `${PREFIX}/config`, {
@@ -615,11 +617,11 @@ async function main() {
 
     const legalOps = await write({
       ops: [
-        { op: 'set', path: ['wakeupTimeout'], value: 30 },
-        { op: 'unset', path: ['apiServerHost'] },
+        { op: 'set', path: ['sessionDirectory'], value: tmpdir() },
+        { op: 'unset', path: ['sessionWorkspaceId'] },
       ],
     });
-    eq(legalOps.status, 200, 'a usable ops list still writes (unset needs no validation)');
+    eq(legalOps.status, 200, 'one mutation can switch from a workspace to a standalone directory');
     eq(guarded.calls.mutate.length, 1, 'settings.mutate ran exactly once for the accepted ops');
 
     const legal = await write({ patch: { sessionKey: 'agent:x:y' } });

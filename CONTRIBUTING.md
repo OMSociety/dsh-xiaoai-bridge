@@ -10,7 +10,7 @@
 | pnpm | 装依赖用（`@deepseek-ai/schemastery`） |
 | Python | 3.12（`bridge/` 里的 `.venv` 由 `uv sync` 生成） |
 | uv | 建桥接器虚拟环境；`uv sync` 会现场编译 Rust 扩展，需要 Rust 工具链 |
-| DSH | `0.3.0-rc.1`；用 `dsh plugin --profile <profile> add <仓库路径>` 装载 |
+| DSH | 开发基线 `0.4.0-alpha.1`；用 `dsh plugin --profile <profile> add <仓库路径>` 装载到测试环境 |
 
 模型包（VAD / KWS / ASR，约 470 MB）不随仓库走，按 [README 的安装方式](README.md#安装方式)下载到 `bridge/core/models/`。
 
@@ -54,6 +54,7 @@ node tools\changelog-check.mjs  # 版本标题日期、中英文类别与条目 
 ```
 lib/index.js        插件入口：宿主服务装配、会话事件转发
 lib/bridge-lifecycle.js  串行处理启动、停止、重启及按需启动
+lib/bridge-credentials.js  按操作访问宿主凭据库，启动时检查 API 令牌
 lib/process.js      子进程托管：启动、停止、日志、看门狗、环境变量
 lib/render-config.js 设置项 → 渲染出的 config.py
 lib/tools.js        xiaoai_speak 工具
@@ -61,6 +62,7 @@ lib/auto-speak.js   播报纪律（谁在什么时候出声）
 lib/bridge.js       桥接器 HTTP 客户端与失败分类
 lib/diagnostics.js  错误库
 lib/session.js      设备与会话绑定
+lib/session-target.js  工作区列表、新会话的初始目录与归属校验
 lib/speech-log.js   播报留痕
 lib/cleanup.js      数据目录切分与卸载
 lib/client.js       设置页与运行状态卡（客户端 bundle）

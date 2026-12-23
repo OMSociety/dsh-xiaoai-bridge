@@ -8,6 +8,38 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-24
+
+### 更新说明
+
+- 开发基线为 DSH `0.4.0-alpha.1`。保留已有设备绑定和路径配置。旧路径匹配多个工作区时，请先在设置页选择工作区或独立目录，再新建会话。
+
+### 变更
+
+- 新会话按工作区 ID 归组，使用默认环境的主目录；也可指定不分组的独立目录。目标不可用时不再回退到宿主进程目录。
+- 恢复时保留会话归属，优先采用会话记录的预设和模型。只有归档或确认会话不存在才替换已有绑定。
+
+### 修复
+
+- 修复设置页的模型服务注入、工作区枚举、切换目标时的重置校验和并发编辑冲突处理。
+- 移除导致模型请求中断的未注册目录变量，按宿主接口传递回复器的系统提示词。
+- 卸载时取消待处理的模型请求和播报重试。按操作读取凭据，读取失败不覆盖已有令牌。
+
+### Upgrade Notes
+
+- Development targets DSH `0.4.0-alpha.1`. Existing device bindings and saved paths are retained. If a path matches several workspaces, choose a workspace or standalone directory before starting a new session.
+
+### Changed
+
+- New sessions join a workspace by ID and start in its default environment’s main directory, or use an ungrouped standalone directory. Unavailable targets no longer fall back to the host process directory.
+- Restored sessions keep their owner and prefer their saved preset and model. Only archival or confirmed absence replaces an existing binding.
+
+### Fixed
+
+- Fixed model service injection, workspace listing, reset validation when switching targets, and concurrent edits in settings.
+- Removed an unregistered directory variable that blocked model requests and passed the voice rewriter’s system prompt through the host API.
+- Cancel pending model requests and playback retries on unload. Resolve credentials per operation without overwriting tokens on read errors.
+
 ## [1.2.0] - 2026-12-13
 
 ### 更新说明

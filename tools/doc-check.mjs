@@ -16,7 +16,7 @@ function slug(text) {
 }
 
 let problems = 0;
-for (const file of ['README.md', 'CHANGELOG.md', 'CONTRIBUTING.md']) {
+for (const file of ['README.md', 'docs/reference.md', 'CHANGELOG.md', 'CONTRIBUTING.md']) {
   const body = readFileSync(`${root}/${file}`, 'utf8');
   const lines = body.split('\n');
 

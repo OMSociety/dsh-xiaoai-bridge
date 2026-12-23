@@ -395,6 +395,12 @@ function refused(patch) {
 ok(refused({ wakeupTimeout: 20.5 }), 'a fractional wakeupTimeout is refused by the strict check');
 ok(refused({ apiServerPort: 70000 }), 'an out-of-range port is refused by the strict check');
 ok(refused({ apiServerHost: '' }), 'a blank host is refused by the strict check');
+eq(DEFAULTS.sessionWorkspaceId, '', 'the workspace id is initially unset');
+eq(DEFAULTS.sessionDirectory, '', 'the standalone directory is initially unset');
+ok(refused({ sessionWorkspaceId: 'w1', sessionCwd: PACKAGE_ROOT }), 'workspace and legacy path are exclusive');
+ok(refused({ sessionWorkspaceId: 'w1', sessionDirectory: PACKAGE_ROOT }), 'workspace and standalone directory are exclusive');
+ok(refused({ sessionDirectory: 'relative' }), 'standalone directory must be absolute');
+ok(!refused({ sessionDirectory: PACKAGE_ROOT }), 'a standalone directory is valid');
 // The strict path is also what a type-ruled key meets: the repair above must not
 // have moved the write side onto a looser rule.
 ok(refused({ deviceHost: {} }), 'the strict check refuses a non-string device host as well');

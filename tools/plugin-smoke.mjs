@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import assert from 'node:assert/strict';
+import { workspaceRegistry } from '../scripts/workspace-fixture.mjs';
 
 // The smoke test exercises data/wipe. Never use the caller's plugin data.
 const smokeHome = mkdtempSync(join(tmpdir(), 'xiaoai-smoke-'));
@@ -25,6 +26,7 @@ const fakeWebServer = {
   register(route) { recorded.routes.push(route); return () => {}; },
 };
 
+const registry = workspaceRegistry([['w1', 'Studio', smokeHome, tmpdir()], ['w2', 'Studio', smokeHome]]);
 const ctx = {
   logger: {
     info: (...a) => recorded.logs.push(['info', ...a.map(String)]),
@@ -59,16 +61,7 @@ const ctx = {
   get(name) {
     // The settings page offers the host's own project groups, so the plugin
     // reads them off the workspace registry.
-    if (name === 'workspaceRegistry') {
-      return {
-        list: () => [
-          { id: 'w1', path: 'D:\\WorkSpace', title: 'WorkSpace' },
-          { id: 'w2', path: 'D:\\WorkSpace\\XiaoAI', title: 'XiaoAI' },
-          { id: 'w3', path: '  ', title: 'no path' },
-        ],
-        resolveByPath: async () => undefined,
-      };
-    }
+    if (name === 'workspaceRegistry') return registry;
     return undefined;
   },
   on() { return () => {}; },
@@ -90,6 +83,8 @@ const config = {
   deviceHost: { get: () => '192.168.1.191' },
   wakeKeywords: { get: () => '小爱小爱\n小爱同学' },
   autoStart: { get: () => false },
+  apiServerEnabled: { get: () => false },
+  sessionWorkspaceId: { get: () => 'w2' },
 };
 mod.apply(ctx, config);
 
@@ -141,11 +136,9 @@ console.log('health.workspaces =', JSON.stringify(health.body.health.workspaces)
 console.log('health.checks =', JSON.stringify(health.body.health.checks));
 {
   const rows = health.body.health.workspaces;
-  const ok = Array.isArray(rows)
-    && rows.length === 2
-    && rows[0].path === 'D:\\WorkSpace' && rows[0].title === 'WorkSpace'
-    && rows[1].path === 'D:\\WorkSpace\\XiaoAI';
-  console.log(ok ? 'workspaces facts OK (the picker has groups to offer)' : 'workspaces facts WRONG: ' + JSON.stringify(rows));
+  assert.deepEqual(rows, ['w1', 'w2'].map((id) => ({ id, title: 'Studio', path: smokeHome })));
+  assert.equal(health.body.health.workspaceRegistryReady, true);
+  assert.equal(health.body.health.sessionWorkspaceId, 'w2');
 }
 
 const cfg = await call('GET', '/plugin/xiaoai/config');

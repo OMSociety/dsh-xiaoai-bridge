@@ -1,6 +1,6 @@
 {
   "name": "dsh-xiaoai-bridge",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "XiaoAI speaker bridge for DeepSeek Harness: wake word, speech capture, DSH conversation and speaker playback, with the Python bridge hosted as a local process by the plugin.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
@@ -36,6 +36,7 @@
     "cordis.patch.yml",
     "bridge/",
     "README.md",
+    "docs/reference.md",
     "CHANGELOG.md",
     "DISCLAIMER.md",
     "NOTICE.md",

@@ -18,7 +18,7 @@ import { join } from 'node:path';
 const { createSpokenLog, spokenLogPath, SPOKEN_LOG_FILE, SPOKEN_LOG_ROTATED_FILE, SPOKEN_LOG_MAX_BYTES } = await import(
   new URL('../lib/speech-log.js', import.meta.url).href
 );
-const { truncateSpokenText, resolveReplyerRoute, buildReplyerPrompts, replyerMessages, buildCondensePrompts, createReplyer } = await import(
+const { truncateSpokenText, resolveReplyerRoute, buildReplyerPrompts, buildCondensePrompts, createReplyer } = await import(
   new URL('../lib/replyer.js', import.meta.url).href
 );
 const { createAutoSpeak, DEFAULT_FAILURE_TEXT, DEFAULT_APPROVAL_TEXT } = await import(new URL('../lib/auto-speak.js', import.meta.url).href);
@@ -211,11 +211,7 @@ await check('the settings half cannot forge a marker either', () => {
   // The real structure is written by this module, so it is not escaped with them.
   assert.match(forged.system, /把【要表达的意图】讲出来。/);
 });
-await check('split mode sends a system message, combined mode sends one user message', () => {
-  assert.deepEqual(replyerMessages(prompts, 'split').map((m) => m.role), ['system', 'user']);
-  assert.deepEqual(replyerMessages(prompts, 'combined').map((m) => m.role), ['user']);
-  assert.match(replyerMessages(prompts, 'combined')[0].content[0].text, /答案是 42/);
-});
+const userInput = (text) => [{ role: 'user', content: [{ type: 'text', text }] }];
 await check('the shortening prompt names the limit and the draft', () => {
   const condense = buildCondensePrompts({ draft: '很长的草稿', intent: 'i', history: [], cfg: {}, maxChars: 40 });
   assert.match(condense.user, /40 个字以内/);
@@ -262,13 +258,16 @@ const l2 = fakeCtx((options, call) => (call === 1
   ? [{ type: 'finish', reason: { kind: 'error', failure: { code: 'AUTH' } } }]
   : say('第二次成功了')));
 const replyer2 = createReplyer({ ctx: l2.ctx, logger: quiet });
-const ok2 = await replyer2.generate({ intent: 'i', history: [], cfg: {}, fallbackRoute: { provider: 'p', model: 'm' } });
+const override = { replyerProvider: 'chosen', replyerModel: 'voice', personality: '耐心' };
+const ok2 = await replyer2.generate({ intent: 'i', history: [], cfg: override, fallbackRoute: { provider: 'p', model: 'm' } });
 await check('a failed first attempt is retried once and the retry is used', () => {
   assert.equal(ok2.ok, true);
   assert.equal(ok2.text, '第二次成功了');
-  assert.equal(l2.calls.length, 2);
-  assert.equal(l2.calls[0].messages[0].role, 'system');
-  assert.equal(l2.calls[1].messages[0].role, 'user', 'the retry folds the system prompt into one user message');
+  const { system, user } = buildReplyerPrompts({ intent: 'i', cfg: override });
+  assert.deepEqual(l2.calls, [
+    { provider: 'chosen', model: 'voice', system, messages: userInput(user) },
+    { provider: 'chosen', model: 'voice', messages: userInput(`${system}\n\n${user}`) },
+  ]);
 });
 
 const l3 = fakeCtx((options) => {
@@ -294,8 +293,9 @@ await check('a still-too-long draft is truncated rather than spoken whole', () =
   assert.ok(ok4.text.length <= 6, ok4.text);
 });
 
+const longDraft = '这是一句特别特别长的话，长到必须压缩才念得完。';
 const l4b = fakeCtx((options, call) => {
-  if (call === 1) return say('这是一句特别特别长的话，长到必须压缩才念得完。');
+  if (call === 1) return say(longDraft);
   if (call === 2) return [{ type: 'finish', reason: { kind: 'error', failure: { code: 'AUTH' } } }];
   return say('短句');
 });
@@ -304,8 +304,11 @@ const ok4b = await replyer4b.generate({ intent: 'i', history: [], cfg: { spokenM
 await check('a shortening pass whose split attempt fails is retried as one user message', () => {
   assert.equal(ok4b.ok, true);
   assert.equal(ok4b.text, '短句');
-  assert.equal(l4b.calls.length, 3);
-  assert.equal(l4b.calls[2].messages[0].role, 'user', 'the shortening retry folds the system prompt into one user message');
+  const { system, user } = buildCondensePrompts({ draft: longDraft, intent: 'i', cfg: {}, maxChars: 5 });
+  assert.deepEqual(l4b.calls.slice(1), [
+    { provider: 'p', model: 'm', system, messages: userInput(user) },
+    { provider: 'p', model: 'm', messages: userInput(`${system}\n\n${user}`) },
+  ]);
 });
 
 const l5 = fakeCtx(() => [{ type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT' } } }]);
@@ -362,6 +365,11 @@ const bad6 = await replyer6.generate({ intent: 'i', history: [], cfg: {}, fallba
 await check('no route at all is reported as no-route, not as a failure', () => {
   assert.equal(bad6.ok, false);
   assert.equal(bad6.reason, 'no-route');
+});
+await check('a missing optional llm service does not require a hard injection', async () => {
+  const ctx = { get: () => undefined, get llm() { throw new Error('undeclared service'); } };
+  const result = await createReplyer({ ctx }).generate({ intent: 'i', cfg: override });
+  assert.equal(result.error, 'the host llm service is unavailable');
 });
 
 // --- auto-speak: one line per turn ------------------------------------------
@@ -560,14 +568,37 @@ await check('an ordinary line carries no degraded field at all', () => {
   assert.equal(h11.records[0].source, 'replyer');
 });
 
-const h10 = harness();
-h10.autoSpeak.onUtterance({ sessionId: 'session-speak-10', deviceKey: 'dev-10', text: '你好' });
-h10.autoSpeak.dispose();
-h10.autoSpeak.onTurnEnd('session-speak-10');
-await check('dispose drops every tracked turn', () => {
-  assert.deepEqual(h10.autoSpeak.snapshot(), []);
-  assert.deepEqual(h10.bridge.spoken, []);
+await check('dispose drops a late reply, queued approval and later utterances', async () => {
+  const h = harness();
+  h.autoSpeak.onUtterance({ sessionId: S1 });
+  h.autoSpeak.onAssistantText(S1, '正文');
+  h.autoSpeak.onTurnEnd(S1);
+  h.autoSpeak.onApprovalAsked(S1, { toolName: 'Write' });
+  assert.equal(h.autoSpeak.snapshot()[0].pending, true);
+  h.autoSpeak.dispose();
+  h.autoSpeak.onTurnEnd(S1);
+  h.autoSpeak.onUtterance({ sessionId: 'late' });
+  await new Promise(setImmediate);
+  assert.deepEqual(h.bridge.spoken, []);
+  assert.deepEqual(h.records, []);
+  assert.deepEqual(h.autoSpeak.snapshot(), []);
 });
+for (const [name, chunks] of [['retry', []], ['shortening', say(longDraft)]]) {
+  await check(`dispose aborts the model stream without ${name} or playback`, async () => {
+    const llm = fakeCtx(() => chunks);
+    const h = harness({ spokenMaxChars: 5 }, createReplyer({ ctx: llm.ctx }));
+    h.autoSpeak.onUtterance({ sessionId: S1 });
+    h.autoSpeak.onAssistantText(S1, '正文');
+    h.autoSpeak.onTurnEnd(S1);
+    assert.equal(llm.calls.length, 1);
+    h.autoSpeak.dispose();
+    await new Promise(setImmediate);
+    assert.equal(llm.calls.length, 1);
+    assert.equal(llm.calls[0].signal.aborted, true);
+    assert.deepEqual(h.bridge.spoken, []);
+    assert.deepEqual(h.records, []);
+  });
+}
 
 // --- approvals: the one line, never the payload -----------------------------
 console.log('approvals');
@@ -941,11 +972,12 @@ console.log('proactive speech');
  * @param {object} options
  * @param {(attempt: number, text: string) => object} options.playText answer per call
  * @param {() => object} options.ensureBridge supervisor hook
+ * @param {AbortSignal} [options.signal] speaker lifetime
  * @param {number} [options.reviveWaitMs] retry deadline override
  * @param {number} [options.revivePollMs] retry interval override
  * @returns {object} tool plus what it did
  */
-function reviveHarness({ playText, ensureBridge, reviveWaitMs, revivePollMs }) {
+function reviveHarness({ playText, ensureBridge, reviveWaitMs, revivePollMs, signal }) {
   const played = [];
   const noted = [];
   const attempts = [];
@@ -962,6 +994,7 @@ function reviveHarness({ playText, ensureBridge, reviveWaitMs, revivePollMs }) {
       primaryDevice: () => null,
     },
     autoSpeak: {
+      signal,
       claimToolSpeak: () => ({ allowed: true }),
       noteSpoken: async (record) => { noted.push(record); },
     },
@@ -972,6 +1005,18 @@ function reviveHarness({ playText, ensureBridge, reviveWaitMs, revivePollMs }) {
   });
   return { tool, played, noted, attempts };
 }
+
+await check('unloading during startup prevents replay and later tool calls', async () => {
+  const { autoSpeak } = harness();
+  const h = reviveHarness({
+    signal: autoSpeak.signal,
+    playText: () => ({ ok: false, notSent: true }),
+    ensureBridge: () => { autoSpeak.dispose(); return { ok: true }; },
+  });
+  for (const text of ['提醒', '再次提醒']) await assert.rejects(h.tool.execute({ text }, {}), /卸载/);
+  assert.deepEqual(h.played, ['提醒']);
+  assert.equal(h.attempts.length, 1);
+});
 
 const t9 = reviveHarness({
   // Nothing is listening on the first call, then the supervisor brought it up.

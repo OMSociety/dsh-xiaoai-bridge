@@ -65,18 +65,14 @@ if (captured !== null) {
 
   // 2. The factory requires react plus the shared primitives library. It may
   //    NOT require a cordis service package: those belong in `dsh.client.inject`.
-  const seen = { forms: [], valueFields: [], switches: [], segments: [], selects: [], folds: [], hidden: [] };
+  const seen = { forms: [], valueFields: [], switches: [], segments: [], selects: [], inputs: [], folds: [], sections: [] };
   const hooks = createHookDriver();
   const buttons = [];
   const element = (type, props, key) => {
-    // Native controls are not stubbed components, so capture the one the page
-    // builds by hand: the project-group picker.
     if (type === 'button' || type === primitivesStub.Button) buttons.push(props);
     if (type === 'select') seen.selects.push(props ?? {});
-    // Gated fields and gated sections stay mounted behind `xiaoai_hidden`, so
-    // the class list is what says whether a group is on the page right now.
-    const className = props && typeof props.className === 'string' ? props.className : '';
-    if (className.includes('xiaoai_hidden')) seen.hidden.push(className);
+    if (type === 'input') seen.inputs.push(props ?? {});
+    if (props?.className?.startsWith('xiaoai_section ')) seen.sections.push({ ...props, key: key ?? props.key });
     return { type, props: props ?? {}, key: key ?? null };
   };
   const text = (children) => children;
@@ -138,9 +134,10 @@ if (captured !== null) {
 
   if (mod) {
     check(typeof mod.apply === 'function', 'bundle does not export apply');
-    for (const service of ['slots', 'locale', 'remote', 'remote.models']) {
-      check(Array.isArray(mod.inject) && mod.inject.includes(service),
-        `bundle inject must include ${service}, got ${JSON.stringify(mod.inject)}`);
+    check(Array.isArray(mod.inject) && [...mod.inject].sort().join() === 'locale,remote,remote:models,slots',
+      `expected Remote namespace service remote:models, got ${JSON.stringify(mod.inject)}`);
+    for (const name of ['@deepseek-ai/dsh-client-ui-plugin-manager', '@deepseek-ai/dsh-api-remotes']) {
+      check(pkg.dsh?.client?.inject?.includes(name), `missing client package dependency ${name}`);
     }
 
     // 3. Applying the plugin must register the bundle-configuration cell the
@@ -149,9 +146,10 @@ if (captured !== null) {
     let catalogCalls = 0;
     let localeRegistrations = 0;
     const dictionaries = new Map();
+    const translations = new Set();
     const ctx = {
       slots: {
-        inject(name, callback) { callback(); return () => {}; },
+        inject(name, callback) { assert.equal(name, EXPECTED_SLOT.name); callback(); return () => {}; },
         register(options, component) { registrations.push({ options, component }); return () => {}; },
       },
       locale: {
@@ -159,11 +157,11 @@ if (captured !== null) {
         // resolves a key through the active language. Returning the key itself
         // (an identity bind) would hide every copy mistake from this check.
         register(ns, copy) { localeRegistrations += 1; dictionaries.set(ns, copy); return () => {}; },
-        bind: (ns) => (key) => dictionaries.get(ns)?.zh?.[key] ?? key,
+        bind: (ns) => (key) => { translations.add(key); return dictionaries.get(ns)?.zh?.[key] ?? key; },
       },
       remote: { models: { catalog: async () => ++catalogCalls === 1
         ? { ok: false, error: { code: 'models/unavailable', message: 'catalog offline' } }
-        : { ok: true, value: { groups: [{ id: 'openai', models: [{ id: 'gpt-5' }] }], failures: [] } } } },
+        : { ok: true, value: { groups: [{ id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-5', name: 'GPT-5' }] }], failures: [] } } } },
       effect: (fn) => fn(),
     };
     try {
@@ -219,26 +217,10 @@ if (captured !== null) {
           for (const heading of ['基本', '唤醒与语音', '应答与兜底', '播报与回复器', '人格与提示词', '桥接器进程', '本地 API 服务', '运行状态']) {
             check(page.includes(heading), `page view is missing the section ${JSON.stringify(heading)}`);
           }
-          // The Doubao group is mounted but hidden while the provider is not
-          // Doubao: hiding rather than dropping keeps its drafts and validation
-          // messages, the same rule the gated fields follow.
-          check(
-            seen.hidden.includes('xiaoai_section xiaoai_hidden'),
-            'the Doubao section should carry xiaoai_hidden while the provider is not Doubao',
-          );
-          // And it is not collapsible: its fields have to reach the page on their
-          // own, so no DisclosureRow may carry it, and -- because the provider
-          // option right above already reads 豆包语音合成 -- the group draws no
-          // heading of its own either, which is a source-level fact: the entry in
-          // SECTIONS has no `title`.
-          check(
-            !seen.folds.some((fold) => fold.title === '豆包语音合成'),
-            'the Doubao group should render its fields straight into the page, not as a fold',
-          );
-          check(
-            !/id: "doubao",[^}]*title:/.test(source),
-            'the Doubao group should carry no section title of its own',
-          );
+          const doubao = seen.sections.find(({ key }) => key === 'doubao');
+          check(doubao?.className.includes('xiaoai_hidden') && doubao.children.length === 1
+            && doubao.children[0].props.className === 'xiaoai_fields',
+            'the gated Doubao fields must stay mounted without a second heading or fold');
           // Composite and hidden keys still need entries in the editor's field table.
           const fields = new Map(fieldSpecs.map((spec) => [spec.key, spec]));
           for (const key of Object.keys(DEFAULTS)) {
@@ -322,74 +304,21 @@ if (captured !== null) {
             );
           }
 
-          // 7. Two hand-built native <select> controls. The first is the
-          //    project-group picker, populated from GET /health, not a free-text
-          //    path: the host groups a session only when its cwd is exactly a
-          //    workspace path, so a typed path would silently leave the speaker
-          //    ungrouped. The initial render precedes the /health response, which is
-          //    exactly the empty-list case. The second is the reply-generator
-          //    route: one picker over the pair of stored keys (provider and
-          //    model), filled from the host's model catalogue. Before effects run,
-          //    the catalogue stays idle and only the
-          //    "follow the session's default model" option can render.
+          // 7. Workspace IDs come from /health. A directory is a separate
+          //    choice, even if its path equals a workspace's main directory.
           check(seen.selects.length === 2, `expected 2 native <select>, got ${seen.selects.length}`);
-          const workspacePicker = seen.selects.find((control) => control.id === 'xiaoai-sessionCwd');
+          const workspacePicker = seen.selects.find((control) => control.id === 'xiaoai-sessionWorkspaceId');
           const routePicker = seen.selects.find((control) => control.id === 'xiaoai-replyerRoute');
-          check(workspacePicker !== undefined, 'the project-group picker is gone');
-          check(routePicker !== undefined, 'the reply-generator route picker is gone');
-          for (const control of seen.selects) {
-            check(typeof control.onChange === 'function', `<select> ${JSON.stringify(control.id)} has no onChange`);
-          }
-          for (const [picker, key] of [[workspacePicker, 'field.sessionCwd.follow'], [routePicker, 'route.follow']]) {
-            const options = picker?.children;
-            check(options?.length === 1 && options[0].props.value === '' && options[0].props.children === copy.zh[key],
-              `an unloaded picker must offer only ${key}`);
-          }
+          check(workspacePicker?.disabled && workspacePicker.children.some(({ props }) => props.value === 'directory'),
+            'before /config answers the target cannot be edited');
+          check(routePicker?.children.length === 1 && routePicker.children[0].props.value === ''
+            && routePicker.children[0].props.children === copy.zh['route.follow'], 'unexpected unloaded route picker');
 
-          // The Doubao token row replaces the credential-name text field: the
-          // name is fixed by the plugin now, and the value goes to the host
-          // credential store through the plugin's own route instead of into the
-          // settings document.
-          check(source.includes('"/plugin/xiaoai/credential/doubao"'), 'the token row must post to the plugin credential route');
-          check(source.includes('type: "password"'), 'the token row must not show the token in clear text');
-          check(
-            source.includes('{ key: "doubaoAccessKeyCredential", section: "doubao", kind: "text", identifier: true, hint: "hint.doubaoAccessKeyCredential", hidden: true }'),
-            'the credential-name field must stay stored but hidden, not be dropped',
-          );
-          check(
-            !seen.valueFields.some((field) => field.id === 'xiaoai-doubaoAccessKeyCredential'),
-            'the hidden credential-name field must not draw a control',
-          );
-          check(
-            !seen.valueFields.some((field) => field.id === 'xiaoai-replyerProvider' || field.id === 'xiaoai-replyerModel'),
-            'the two keys behind the route picker must not draw controls of their own',
-          );
-          check(typeof seam?.routeChoices === 'function', 'the bundle must expose routeChoices to this check');
-          if (seam && typeof seam.routeChoices === 'function') {
-            const pickedRoute = seam.routeChoices(
-              { status: 'ready', groups: [{ id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-5', name: 'GPT-5' }] }] },
-              'openai',
-              'gpt-5',
-            );
-            check(
-              pickedRoute.value === 'openai/gpt-5',
-              `the picker must select the stored pair, got ${JSON.stringify(pickedRoute.value)}`,
-            );
-            check(
-              JSON.stringify(pickedRoute.options[1]) === JSON.stringify({
-                group: 'OpenAI',
-                children: [{ value: 'openai/gpt-5', label: 'GPT-5', parts: ['openai', 'gpt-5'] }],
-              }),
-              `every option must carry the pair it writes, got ${JSON.stringify(pickedRoute.options[1])}`,
-            );
-            const staleRoute = seam.routeChoices({ status: 'ready', groups: [] }, 'gone', 'model/x');
-            const lastOption = staleRoute.options[staleRoute.options.length - 1];
-            check(
-              lastOption?.value === 'gone/model/x'
-                && JSON.stringify(lastOption.parts) === JSON.stringify(['gone', 'model/x']),
-              `a route that left the catalogue must keep its own pair, got ${JSON.stringify(lastOption)}`,
-            );
+          for (const name of ['doubaoAccessKeyCredential', 'replyerProvider', 'replyerModel', 'sessionCwd', 'sessionDirectory']) {
+            check(!seen.valueFields.some(({ id }) => id === 'xiaoai-' + name), `unexpected standalone control: ${name}`);
           }
+          const staleRoute = seam.routeChoices({ status: 'ready', groups: [] }, 'gone', 'model/x');
+          assert.deepEqual([...staleRoute.options.at(-1).parts], ['gone', 'model/x']);
 
           // 8. The single-shot switch is a plain checkbox with an explanation
           //    on both languages; the page itself has no conditional logic, so
@@ -404,63 +333,15 @@ if (captured !== null) {
             check(copy.zh[`diagnostic.${code}`]?.trim(), `missing diagnostic wording for ${code}`);
           }
 
-          // 11. The catalogue's degraded states: a failed read disables the
-          //     picker (the list on screen is not a list of what can be picked)
-          //     while the idle/loading state stays selectable, and the line
-          //     under it is picked by the bundle's own `routeHintFor`, driven
-          //     here with stand-in catalogues so every branch is exercised
-          //     rather than grepped for.
-          check(
-            typeof seam?.routeHintFor === 'function',
-            'the bundle must expose its catalogue hint selector to this check',
-          );
-          if (typeof seam?.routeHintFor === 'function') {
-            const zh = copy?.zh ?? {};
-            check(
-              ['route.loading', 'route.failed', 'route.empty', 'route.partial'].every(
-                (key) => typeof zh[key] === 'string' && zh[key].length > 0,
-              ),
-              'the zh dictionary must carry every catalogue wording this check drives',
-            );
-            const hintFor = (catalog) => seam.routeHintFor(catalog, 'FIELD-HINT');
-            const ready = (groups, failures) => ({ status: 'ready', groups: groups, failures: failures, error: null });
-            check(
-              hintFor(ready([{ models: [{ id: 'm' }] }], [])) === 'FIELD-HINT',
-              'a healthy catalogue must leave the field hint alone',
-            );
-            check(
-              hintFor(ready([{ models: [{ id: 'm' }] }], ['openai'])) === zh['route.partial'],
-              'a catalogue read that lost a provider group must say so in the picker',
-            );
-            check(
-              hintFor(ready([], [])) === zh['route.empty'],
-              'a catalogue with no models at all must say so',
-            );
-            check(
-              hintFor(ready([], ['openai'])) === zh['route.empty'],
-              'an empty catalogue must say there is no model even when a provider also failed, not merely that the list may be incomplete',
-            );
-            check(
-              hintFor({ status: 'loading', groups: [], failures: [], error: null }) === zh['route.loading'],
-              'a catalogue still loading must say so',
-            );
-            check(
-              hintFor({ status: 'error', groups: [], failures: [], error: 'boom' }) === zh['route.failed'] + 'boom',
-              'a failed read must append its error text to the failed wording',
-            );
-            check(
-              hintFor({ status: 'error', groups: [], failures: [], error: '' }) === 'FIELD-HINT',
-              'a failed read with no error text must not render the failed wording with nothing after the colon',
-            );
-            check(
-              hintFor({ status: 'unavailable', groups: [], failures: [], error: null }) === 'FIELD-HINT',
-              'an unavailable catalogue with no error text must keep the field hint',
-            );
-          }
-          check(
-            routePicker?.disabled === false,
-            'the route picker must stay selectable while the catalogue is idle or loading',
-          );
+          // The mounted editor exercises a failed read followed by retry.
+          assert.equal(routePicker.disabled, false);
+          const hint = (status, groups = [], failures = []) => seam.routeHintFor({ status, groups, failures }, 'base');
+          for (const [groups, failures, expected] of [
+            [['model'], [], 'base'], [['model'], ['provider'], copy.zh['route.partial']],
+            [[], [], copy.zh['route.empty']], [[], ['provider'], copy.zh['route.empty']],
+          ]) assert.equal(hint('ready', groups, failures), expected);
+          assert.equal(hint('loading'), copy.zh['route.loading']);
+          for (const state of ['error', 'unavailable']) assert.equal(hint(state), 'base');
 
           // 12. Copy parity and the dead-hint guard. Every user-visible string
           //     lives in the two inline dictionaries, and a key that only one
@@ -485,11 +366,8 @@ if (captured !== null) {
               .filter((spec) => spec.render !== false && typeof spec.hint === 'string')
               .map((spec) => spec.hint),
           );
-          const translatedHints = new Set(
-            [...source.matchAll(/translate\("(hint\.[A-Za-z0-9]+)"\)/g)].map((match) => match[1]),
-          );
           const deadHints = zhKeys.filter(
-            (key) => key.startsWith('hint.') && !drawnHints.has(key) && !translatedHints.has(key),
+            (key) => key.startsWith('hint.') && !drawnHints.has(key) && !translations.has(key),
           );
           check(
             deadHints.length === 0,
@@ -556,24 +434,34 @@ function createHookDriver() {
       }
     },
   };
-  return { api, mount() { mounted = true; }, begin() { cursor = 0; }, commit() { effects.splice(0).forEach((run) => run()); } };
+  return {
+    api, mount() { mounted = true; }, begin() { cursor = 0; }, commit() { effects.splice(0).forEach((run) => run()); },
+    unmount() { cells.splice(0).forEach((cell) => cell.cleanup?.()); mounted = false; },
+  };
 }
 
 async function verifyEditor({ first, seen, hooks, buttons, copy }) {
-  let revision = 1, readError = false;
+  let revision = 1, readError = false, denied = false, denyWrite = false;
   const user = { deviceName: 'kitchen', apiServerPort: 9092, replyerProvider: 'acme', replyerModel: 'm1' };
+  const base = { ...DEFAULTS };
   const posts = [];
+  let credentialWrite;
+  const groups = ['ws1', 'ws2'].map((id) => ({ id, path: '/studio', title: 'Studio' }));
   const health = {
-    workspaces: [{ path: '/studio' }], bridge: { restarts: 1 },
+    workspaceRegistryReady: true, workspaces: groups, bridge: { restarts: 1 },
     bridgeApi: { state: 'connected', url: 'http://127.0.0.1:9092', auth: 'bearer' },
     diagnostics: [{ code: 'bridge-timeout' }],
   };
   const response = (status, body) => ({ ok: status === 200, status, json: async () => body });
   sandbox.fetch = async (url, init) => {
+    if (denied || (denyWrite && init.method === 'POST')) return response(403, { ok: false, error: 'host owner identity required' });
     if (url === '/plugin/xiaoai/health') return response(200, { ok: true, health: { ...health } });
-    if (url !== '/plugin/xiaoai/config') return response(200, { ok: true });
+    if (url !== '/plugin/xiaoai/config') {
+      if (init.method === 'POST') credentialWrite = { url, body: JSON.parse(init.body) };
+      return response(200, { ok: true });
+    }
     if (init.method !== 'POST') return readError ? response(503, { ok: false, error: 'offline' })
-      : response(200, { ok: true, descriptor: { value: { ...DEFAULTS, ...user }, base: DEFAULTS, user: { ...user }, revision } });
+      : response(200, { ok: true, descriptor: { value: { ...base, ...user }, base: { ...base }, user: { ...user }, revision } });
     const request = JSON.parse(init.body);
     posts.push(request);
     if (request.revision !== revision) return response(409, { ok: false });
@@ -606,16 +494,23 @@ async function verifyEditor({ first, seen, hooks, buttons, copy }) {
     'status.token', 'status.watchdog', 'status.lastError', 'status.diagnostics', 'diagnostic.bridge-timeout']) {
     assert.ok(page.includes(copy.zh[key]), `status card is missing ${key}`);
   }
-  const workspace = seen.selects.find((s) => s.id === 'xiaoai-sessionCwd');
-  assert.ok(workspace.children.some((option) => option.props.value === '/studio'));
+  const workspace = () => seen.selects.find((s) => s.id === 'xiaoai-sessionWorkspaceId');
+  assert.ok(workspace(), 'the target picker must bind to sessionWorkspaceId, not sessionCwd');
+  const option = (value) => workspace().children.find(({ props }) => props.value === value)?.props;
+  for (const { id, path, title } of groups) {
+    const label = option('workspace:' + id)?.children;
+    assert.ok([id, path, title].every((part) => label?.includes(part)), `indistinguishable workspace ${id}`);
+  }
+  assert.equal(workspace().value, '');
+  assert.ok(!option('/studio'), 'a path is not a workspace ID');
   const picker = () => seen.selects.find((s) => s.id === 'xiaoai-replyerRoute');
   assert.equal(picker().disabled, true, 'a rejected catalogue is not an empty list');
   assert.ok(page.includes(copy.zh['route.failed'] + 'models/unavailable: catalog offline'));
   action(copy.zh['route.retry']);
   await tick();
   assert.equal(picker().disabled, false);
-  const group = picker().children.find((node) => node.type === 'optgroup' && node.props.label === 'openai');
-  assert.ok(group?.props.children.some((option) => option.props.value === 'openai/gpt-5'));
+  const group = picker().children.find((node) => node.type === 'optgroup' && node.props.label === 'OpenAI');
+  assert.ok(group?.props.children.some(({ props }) => props.value === 'openai/gpt-5' && props.children === 'GPT-5'));
   assert.equal(picker().value, 'acme/m1');
   assert.ok(picker().children.some(({ props }) => props.value === 'acme/m1' && props.children.includes(copy.zh['route.stale'])));
   const advanced = seen.folds.find((fold) => fold.title === '高级');
@@ -629,6 +524,14 @@ async function verifyEditor({ first, seen, hooks, buttons, copy }) {
   assert.equal(form().state.dirty, false);
   assert.equal(form().state.invalid, false);
   form().onSave(); assert.equal(posts.length, 0);
+
+  // The password control submits directly, never through the settings draft.
+  const token = seen.inputs.find(({ id }) => id === 'xiaoai-doubaoAccessKey');
+  assert.equal(token.type, 'password');
+  token.onChange({ target: { value: 'test' } }); render();
+  action(copy.zh['credential.save']); await tick();
+  assert.deepEqual(credentialWrite, { url: '/plugin/xiaoai/credential/doubao', body: { value: 'test' } });
+  assert.equal(form().state.dirty, false);
 
   rename('office'); user.apiServerPort = 9100; revision++;
   form().onSave(); await tick();
@@ -664,11 +567,92 @@ async function verifyEditor({ first, seen, hooks, buttons, copy }) {
 
   const pick = (value) => { picker().onChange({ target: { value } }); render(); };
   pick('openai/gpt-5'); form().onSave(); await tick();
+  assert.equal(picker().value, 'openai/gpt-5');
   assert.deepEqual(posts.at(-1).ops, [
     { op: 'set', path: ['replyerProvider'], value: 'openai' }, { op: 'set', path: ['replyerModel'], value: 'gpt-5' },
   ]);
   pick(''); form().onSave(); await tick();
   assert.deepEqual(posts.at(-1).ops, ['replyerProvider', 'replyerModel'].map((key) => ({ op: 'unset', path: [key] })));
+
+  const refresh = () => { action(copy.zh['status.refresh']); return tick(); };
+  const save = () => { form().onSave(); return tick(); };
+  const directory = () => seen.inputs.find((row) => row.id === 'xiaoai-sessionDirectory');
+  const change = (control, value) => { control.onChange({ target: { value } }); return render(); };
+  const choose = (value) => { assert.ok(option(value)); return change(workspace(), value); };
+  const remount = () => { hooks.unmount(); hooks.mount(); render(); return tick(); };
+  const targetKeys = ['sessionWorkspaceId', 'sessionDirectory', 'sessionCwd'];
+  const target = () => targetKeys.map((key) => user[key] ?? base[key] ?? '');
+  const saveOther = async () => {
+    const before = target(), name = 'speaker-' + revision;
+    rename(name); await save();
+    assert.deepEqual(posts.at(-1).ops, [writeName(name)]);
+    assert.deepEqual(target(), before);
+  };
+  user.sessionCwd = '/studio'; revision++;
+  assert.match(await refresh(), /多个工作区.*重新选择/);
+  assert.equal(workspace().value, 'legacy');
+  assert.ok(option('legacy').children.includes('/studio'));
+  await saveOther();
+  choose('workspace:ws2'); assert.equal(form().state.dirty, true);
+  await save();
+  assert.deepEqual(target(), ['ws2', '', '']);
+  assert.equal(form().state.dirty, false);
+  await remount(); assert.equal(workspace().value, 'workspace:ws2');
+  choose('workspace:ws1'); assert.equal(form().state.dirty, true);
+  choose('workspace:ws2'); assert.equal(form().state.dirty, false);
+  choose('directory');
+  for (const value of ['', 'relative', 'C:relative']) {
+    const count = posts.length;
+    change(directory(), value); assert.equal(form().state.invalid, true);
+    form().onSave(); assert.equal(posts.length, count);
+  }
+  for (const value of ['D:\\My Project', '/studio']) {
+    change(directory(), value); assert.equal(form().state.invalid, false);
+    await save(); await remount();
+    assert.equal(workspace().value, 'directory'); assert.equal(directory().value, value);
+    assert.deepEqual(target(), ['', value, '']);
+  }
+  choose('workspace:ws2'); await save();
+  assert.deepEqual(target(), ['ws2', '', '']);
+  health.workspaces = groups.slice(0, 1);
+  assert.match(await refresh(), /失效.*ws2/);
+  assert.equal(workspace().value, 'workspace:ws2');
+  await saveOther();
+  action(copy.zh['form.reset']); render(); assert.equal(workspace().value, '');
+  action(copy.zh['form.undo']); render(); assert.equal(workspace().value, 'workspace:ws2');
+  choose(''); await save(); assert.deepEqual(target(), ['', '', '']);
+  health.workspaces = [];
+  assert.match(await refresh(), /暂无工作区.*暂停新建/);
+  health.workspaceRegistryReady = false;
+  assert.match(await refresh(), /工作区列表暂不可用/);
+  health.workspaceRegistryReady = true; health.workspaces = groups.slice(0, 1);
+  user.sessionCwd = '/studio'; revision++;
+  assert.match(await refresh(), /旧路径.*唯一匹配/);
+  assert.equal(workspace().value, 'legacy');
+  user.sessionCwd = '/elsewhere'; revision++;
+  assert.match(await refresh(), /旧路径.*独立目录/);
+  await saveOther();
+
+  // Two clients switching different members of the same target must not merge.
+  choose('workspace:ws1'); delete user.sessionCwd; user.sessionDirectory = '/remote'; revision++;
+  assert.ok((await save()).includes('/remote'));
+  assert.equal(form().state.invalid, true);
+  action(copy.zh['state.useRemote']); render(); assert.equal(directory().value, '/remote');
+  choose('workspace:ws1'); user.sessionDirectory = '/new'; revision++;
+  await save(); action(copy.zh['state.keepMine']); render(); await save();
+  assert.deepEqual(target(), ['ws1', '', '']);
+
+  base.sessionCwd = '/inherited'; delete user.sessionWorkspaceId; revision++;
+  await refresh(); choose('workspace:ws1'); await save();
+  assert.deepEqual(target(), ['ws1', '', ''], 'unset must not resurrect an inherited target');
+
+  denyWrite = true; choose('directory'); change(directory(), '/manual');
+  await save(); assert.equal(form().state.failed, true);
+  assert.match(form().labels.saveFailed, /权限/);
+  assert.equal(directory().value, '/manual'); assert.deepEqual(target(), ['ws1', '', '']);
+  denyWrite = false; await save(); assert.deepEqual(target(), ['', '/manual', '']);
+  denied = true; assert.match(await refresh(), /权限/); assert.equal(form().state.available, false);
+  denied = false; await remount(); assert.equal(directory().value, '/manual');
   rename('study'); readError = true; action(copy.zh['status.refresh']);
   assert.ok((await tick()).includes('offline'));
   assert.equal(field('deviceName').text, 'study');

@@ -9,8 +9,10 @@
 | `lib/client.js` | 手写产物、没有 bundler，语法或席位写错只有运行时才炸 | 改完必跑 `node scripts\check-client.mjs`；可见行为还要按验收标准第 5 条重启后核对 |
 | `lib/config.js` | `DEFAULTS` 与 `CONFIG_SCHEMA` 是两处，漂移后设置页显示的值与桥接器实际读到的值不一致；运行时坏值靠 `sanitizeConfig` 逐键回退（同一组坏值告警一次、不同组各一次），静默漂移看不出来 | 两处一起改，跑 `check-config` 与 `check-client` |
 | `lib/http.js` | 路由、请求体解析与同源校验错了会直接动到鉴权边界（缺令牌必须 fail-closed），真机 socket 行为离线也测不全 | 跑 `node scripts\check-http.mjs`；协议语义变动再用真实请求打通一遍（含拒绝路径） |
-| `lib/exposure.js` | RC.1 AgentLoop 没有注入 `skills`；必须通过 `agentCtx.get()` 取得作用域内的 `tools` 和 `skills`，缺服务时不自动退回全局 | 跑 `node scripts\check-session.mjs`（case 9/10）。音箱与普通会话同时验证：全局开关关闭后仅音箱可用；释放 Agent 或卸载插件后，工具、技能和 `/health` 的 `exposure.scoped` 计数同步清理 |
-| `cordis.patch.yml`（含「小爱模式」预设那一条 insert） | 一个 bundle 两条 insert：插件本体（设置卡命名空间 `id: xiaoai`，定了就不能改）与音箱会话的 Agent 预设（`preset-xiaoai`）；声明写坏会让预设装上却激活失败（`agent-preset-broken`），`plugins` 清单里误加子代理、计划模式或 `dsh-tool-ask-user` 则等于把语音会话又交回给要人点界面的工具 | 跑 `node scripts\check-session.mjs`（case 11）；profile 里是 `link:`，改完不用重装，但新增工具要重启 DSH 并让音箱会话新建一个；宿主没有 `agentPresets` 注册表或 `agentPreset` 留空时**完全不碰注册表** |
+| `lib/session-target.js`、`lib/session.js` | 同名、同目录均不能证明工作区身份，恢复异常也不证明会话已删除 | 核对归属与初始目录；归组失败不投递，恢复失败保留原绑定。跑 `check-session` |
+| `lib/bridge-credentials.js` | 误把读取异常当成未配置会覆盖凭据，跨操作缓存会让撤销失效 | 跑 `check-diagnostics`、`check-supervisor`，检查读取失败不生成新令牌、不绕过鉴权启动 |
+| `lib/exposure.js` | 通过 `agentCtx.get()` 取得作用域内的 `tools` 和 `skills`，缺服务时不自动退回全局 | 跑 `node scripts\check-session.mjs`（case 9/10）。音箱与普通会话同时验证：全局开关关闭后仅音箱可用；释放 Agent 或卸载插件后，工具、技能和 `/health` 的 `exposure.scoped` 计数同步清理 |
+| `cordis.patch.yml` | 保持设置卡命名空间 `id: xiaoai` 和 Agent 预设 `preset-xiaoai`；未声明的提示词变量会阻断模型请求。子代理、计划模式与 `dsh-tool-ask-user` 会让语音流程等待界面输入 | 跑 `node scripts\check-session.mjs`（case 11），另在测试宿主核对新建与冷恢复后均有模型请求，预设与工具正确 |
 | `lib/cleanup.js` | `spoken.jsonl` 属于 HISTORY，关闭时保留。桥进程成功停止且端口均已释放后，清理 GENERATED；其余情况保留生成文件 | 跑 `check-cleanup` |
 | `lib/ports.js` + `bridge/native/src/server.rs` + `bridge/docker-compose.yml` | `4399` 是硬编码的；仓库内不同步会让「端口仍被占用」的诊断误报或漏报，漏改设备侧 `/data/open-xiaoai/server.txt`（不在仓库内）则是音箱完全没反应；`4399` 默认还要求设备带令牌（`speakerAuth`），设备侧没带的表现是日志报 401、音箱同样没反应 | 三处一起改 + 人工改设备侧（含 `?token=`），跑 `check-cleanup`、`check-supervisor` |
 | `lib/process.js` | 接管 DSH 异常退出后遗留的桥接器进程（按 pid 文件里的 **pid + 命令行身份**）与 Windows 下的进程树清理；看门狗的重启预算按**滑动崩溃窗口**算（`crashWindowMs`）；改错会留下孤儿进程占着 4399/9092，或把「一天崩一次」误判成崩溃循环 | 跑 `node scripts\check-supervisor.mjs`；真机验收里核对卸载后无残留 |
@@ -25,7 +27,7 @@
 
 ## 出错怎么办
 
-用户可见的排错口径在 [README.md](../../README.md) 的排错表；下表是开发/维护时的常见故障。
+用户可见的排错口径见[常见问题](../../README.md#常见问题)和[诊断码表](../reference.md#状态卡编码)；下表是开发和维护时的常见故障。
 
 | 症状（可检索片段） | 处理 |
 |---|---|
@@ -37,7 +39,7 @@
 | `No module named 'dsh_xiaoai_server'`、`ImportError: DLL load failed` | Rust 扩展没编译好：停桥接器后 `uv sync`；`main.py` 会自动补 onnxruntime 的库路径 |
 | `[WARN] Failed to replace env in config: ${NPM_TOKEN}` | `dsh plugin`（pnpm）打印的无关警告，忽略 |
 | 卸载后仍有进程或端口没释放 | 这条决策由 `check-cleanup` 与 `check-supervisor` 覆盖 |
-| 状态卡上出现 `port-held` / `watchdog-gave-up` / `start-failed` / `token-not-applied` | 编码含义见 README 排错表；实时状态看 `GET /plugin/xiaoai/health` 的 `bridgeApi.state` |
+| 状态卡上出现 `port-held` / `watchdog-gave-up` / `start-failed` / `token-not-applied` | 编码含义见诊断码表；实时状态看 `GET /plugin/xiaoai/health` 的 `bridgeApi.state` |
 | 设置页存了值但行为没变 | 先看日志里有没有 `unusable config repaired with defaults:`，坏值会被逐键回退成默认值，存的不是你写的那份 |
 | 日志刷 `Unknown tts_provider=` | provider 名字没进 `SUPPORTED_PROVIDERS`，见 [change-contract.md](./change-contract.md) |
 | 音箱自己接自己的话 | 有播报路径没过 `PlaybackGate`，或闸门提前放开 |

@@ -561,6 +561,15 @@ console.log('case I: the API token reaches the bridge process, and only when the
   check('an unconfigured token is not inherited from the host', bareSeen.token === null);
   delete process.env.XIAOAI_API_TOKEN;
   await withoutToken.stop();
+
+  // An explicit null opts into a tokenless process. A store failure does not.
+  const unavailable = makeSupervisor({ resolveToken: async () => { throw new Error('private fixture detail'); } });
+  const failed = await unavailable.start();
+  const failedState = unavailable.state();
+  await unavailable.stop();
+  check('a failed API credential lookup prevents spawn', failed.ok === false && !failed.pid && !failedState.running);
+  check('a credential failure is identifiable without its private detail',
+    /credential/i.test(failed.error) && !JSON.stringify([failed, failedState, logText()]).includes('private fixture detail'));
 }
 
 console.log('case J: a replacement start forgets the adopted bridge it outlived');
