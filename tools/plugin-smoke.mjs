@@ -27,6 +27,7 @@ const fakeWebServer = {
 };
 
 const registry = workspaceRegistry([['w1', 'Studio', smokeHome, tmpdir()], ['w2', 'Studio', smokeHome]]);
+const listeners = new Map();
 const ctx = {
   logger: {
     info: (...a) => recorded.logs.push(['info', ...a.map(String)]),
@@ -62,9 +63,10 @@ const ctx = {
     // The settings page offers the host's own project groups, so the plugin
     // reads them off the workspace registry.
     if (name === 'workspaceRegistry') return registry;
+    if (name === 'agents') return this.agents;
     return undefined;
   },
-  on() { return () => {}; },
+  on(name, listener) { listeners.set(name, listener); return () => listeners.delete(name); },
   inject(services, cb) {
     recorded.injected = services;
     cb({ webServer: fakeWebServer, effect: ctx.effect });
@@ -188,6 +190,23 @@ console.log('--- POST /asr (no bearer) --- status =', asrNoAuth.status, '| error
 
 const asrAuth = await call('POST', '/plugin/xiaoai/asr', { 'content-type': 'application/json', authorization: 'Bearer smoke-token' }, JSON.stringify({ text: '你好', device_name: '小爱音箱' }));
 console.log('--- POST /asr (bearer, empty agents stub) --- status =', asrAuth.status, '| error =', asrAuth.body.error);
+assert.equal(asrAuth.status, 503);
+
+let released = 0;
+ctx.agents.create = async ({ sessionId }) => ({
+  agent: { session: { id: sessionId }, followup() {} },
+  async dispose() { await new Promise(setImmediate); released++; },
+});
+const accepted = await call('POST', '/plugin/xiaoai/asr', { authorization: 'Bearer smoke-token' }, JSON.stringify({ text: 'test' }));
+assert.equal(accepted.status, 200);
+const sessionIds = ['foreign', accepted.body.session_id];
+await listeners.get('workspace/session-stop')({ sessionIds });
+assert.equal(released, 1);
+const devices = async () => (await call('GET', '/plugin/xiaoai/health')).body.health.sessions;
+assert.equal((await devices())[0].sessionId, accepted.body.session_id);
+await listeners.get('workspace/session-deleted')({ sessionIds });
+assert.equal((await devices())[0].sessionId, null);
+console.log('ASR -> session-stop -> session-deleted OK');
 
 const asrEmpty = await call('POST', '/plugin/xiaoai/asr', { 'content-type': 'application/json', authorization: 'Bearer smoke-token' }, JSON.stringify({ text: '   ' }));
 console.log('--- POST /asr (empty text) --- status =', asrEmpty.status, '| error =', asrEmpty.body.error);

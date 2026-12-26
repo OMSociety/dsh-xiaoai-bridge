@@ -10,7 +10,7 @@
 | pnpm | 装依赖用（`@deepseek-ai/schemastery`） |
 | Python | 3.12（`bridge/` 里的 `.venv` 由 `uv sync` 生成） |
 | uv | 建桥接器虚拟环境；`uv sync` 会现场编译 Rust 扩展，需要 Rust 工具链 |
-| DSH | 开发基线 `0.4.0-alpha.1`；用 `dsh plugin --profile <profile> add <仓库路径>` 装载到测试环境 |
+| DSH | 开发基线 `0.4.0-alpha.2`；用 `dsh plugin --profile <profile> add <仓库路径>` 装载到测试环境 |
 
 模型包（VAD / KWS / ASR，约 470 MB）不随仓库走，按 [README 的安装方式](README.md#安装方式)下载到 `bridge/core/models/`。
 

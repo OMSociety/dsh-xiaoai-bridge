@@ -54,6 +54,8 @@
 
 - `lib/session-target.js` 负责工作区投影与新会话归属，`lib/session.js` 负责设备绑定、恢复及释放自有 AgentHandle。按 ID 归组，不能按标题或路径猜测。仅路径配置通过 `findByMainDirectory` 检查全部匹配，多个匹配必须停下让用户选择。独立目录不归组，任何目标失效都不能改用进程目录。
 - 三种目标只由宿主读取，不写入桥接器。设置页用一次 `mutate` 切换，`unset` 恢复继承值。用 `check-session` 验证新建、恢复、归档与 `SOURCE_KIND`，用 `check-client`、`check-http` 和 `node tools\plugin-smoke.mjs` 验证设置与状态。
+- `workspace/session-stop` 按 `sessionIds` 停止投递、回复生成和播报，等待自有句柄释放。不能等待排在归档之后的工作区写操作。只在 `workspace/session-deleted` 通知的 ID 仍匹配设备时使其路由失效；不要删除设备记录。用 `check-session`、`check-speak`、`check-diagnostics` 和插件冒烟验证。
+- 写锁验收只在隔离宿主使用临时工作区和会话。经 `/asr` 投递后，确认 `sessionPersistence.reserveDeletion(id)` 因写入者存活而失败；调用 `workspaceRegistry.deleteSession(id)` 后确认 Agent 和持久化记录均消失。另用运行中的临时会话调用 `archiveSession(id, { stopActivity: true })`，确认历史保留、可取得并释放删除预留、下次投递换新 ID。模拟停止超时则应保留历史，待释放完成后恢复原 ID。
 
 ## 改主动说话与播报
 

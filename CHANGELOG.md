@@ -8,6 +8,18 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-26
+
+### 修复
+
+- 适配 DSH `0.4.0-alpha.2` 的批量会话停止请求。归档并停止活动或永久删除时，等待插件释放会话写锁，取消待处理的投递和播报。
+- 仅使确认删除的会话路由失效。删除失败且原会话仍有效时，音箱可继续原对话。
+
+### Fixed
+
+- Handle batched session stops in DSH `0.4.0-alpha.2`. When archiving with `stopActivity` or permanently deleting sessions, DSH now waits for the plugin to release its write locks and cancel pending messages and speech.
+- Invalidate only routes to sessions confirmed deleted. If deletion fails and the original session still exists, the speaker can resume the conversation.
+
 ## [1.3.0] - 2026-12-24
 
 ### 更新说明

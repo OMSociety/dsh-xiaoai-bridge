@@ -431,6 +431,15 @@ check('a second agent gets its own registration', () => {
   assert.deepEqual(e1.scoped, []);
 });
 
+const scoped = exposureHarness();
+scoped.exposure.attach(scoped.agentCtx, { session: { id: 'borrowed' } });
+scoped.exposure.attach(scoped.otherCtx, { session: { id: 'other' } });
+await scoped.exposure.detach('borrowed');
+assert.equal(scoped.exposure.state().scoped, 1);
+scoped.exposure.attach(scoped.agentCtx, { session: { id: 'borrowed' } });
+assert.equal(scoped.exposure.state().scoped, 2);
+scoped.exposure.dispose();
+
 const e2 = exposureHarness({ seam: false });
 e2.exposure.attach(e2.agentCtx);
 check('a host without the seam is reported instead of silently going global', () => {
@@ -856,6 +865,164 @@ check('a failed delivery answers a fixed refusal of its own', () => {
 check('the delivery failure is logged in full too', () => {
   assert.ok(warnings.slice(warningsBefore15).some((line) => line.includes(hostMarker)), warnings.slice(warningsBefore15).join(' | '));
 });
+
+console.log('session-stop: ownership, admission and late completions');
+function gate() {
+  let open;
+  const wait = new Promise(resolve => { open = resolve; });
+  return { wait, open };
+}
+
+function lifecycle(options = {}) {
+  const dir = mkdtempSync(join(dataDir, 'stop-'));
+  const registry = workspaceRegistry([['room', 'Room', dir]]);
+  const live = new Map(), closed = [], messages = [], spoken = [];
+  const host = {
+    get: id => live.get(id),
+    async create({ sessionId: id }) {
+      const agent = { session: { id }, ctx: {}, status: 'idle', followup() { messages.push(id); } };
+      live.set(id, agent);
+      return { agent, async dispose() {
+        closed.push(id);
+        await host.release?.(id);
+        live.delete(id);
+      } };
+    },
+    resume: ({ resumeSessionId }) => host.create({ sessionId: resumeSessionId }),
+  };
+  const ctx = { get: key => ({ agents: host, workspaceRegistry: registry })[key] };
+  const bridge = createSessionBridge({ ctx, getConfig: () => ({}), dataDir: dir, logger,
+    onUtterance: input => spoken.push(input.sessionId), ...options });
+  const send = (host = 'a') => bridge.deliver({ host, text: 'test' });
+  return { bridge, host, registry, live, closed, messages, spoken, send };
+}
+
+{
+  const { bridge, send, live, closed, registry, messages, spoken } = lifecycle();
+  const a = (await send()).sessionId, b = (await send('b')).sessionId;
+  live.get(a).status = 'running';
+  await bridge.stop([a, b, a, 'foreign']);
+  assert.deepEqual(closed.sort(), [a, b].sort());
+  assert.equal(bridge.deviceForSession(a).key, 'a');
+  assert.equal((await send()).sessionId, a, 'failed deletion must allow resume');
+  registry.archivedSessionIds.push(a);
+  await bridge.stop([a]);
+  assert.equal(bridge.deviceForSession(a).key, 'a');
+  const next = await send();
+  assert.ok(next.ok && next.sessionId !== a);
+  await bridge.deleted([a, b, 'foreign']);
+  assert.equal(bridge.deviceForSession(b), null);
+  assert.equal(bridge.deviceForSession(next.sessionId).key, 'a');
+  const fresh = await send('b');
+  assert.ok(fresh.ok && fresh.sessionId !== b);
+  assert.equal(bridge.deviceForSession(fresh.sessionId).utterances, 2);
+  assert.deepEqual(messages, spoken);
+  await bridge.dispose();
+}
+
+{
+  const { bridge, host, send, closed } = lifecycle();
+  const id = 'session-shared';
+  writeFileSync(bridge.storePath, JSON.stringify({ version: 2,
+    devices: ['a', 'b'].map(key => ({ key, sessionId: id })) }));
+  const entered = gate(), finish = gate();
+  const resume = host.resume;
+  host.resume = async options => { entered.open(); await finish.wait; return resume(options); };
+  const first = send();
+  await entered.wait;
+  const second = send('b');
+  finish.open();
+  assert.equal((await first).ok, true);
+  assert.equal((await second).ok, false, 'a different device must not retire a pending resume');
+  assert.deepEqual(closed, []);
+  await bridge.stop([id]);
+  assert.deepEqual(closed, [id]);
+  await bridge.dispose();
+}
+
+{
+  const ready = gate();
+  const { bridge, send, messages, spoken, closed } = lifecycle({
+    onAgentScope: (_, agent) => ready.open(agent.session.id),
+  });
+  const delivery = send();
+  const id = await ready.wait;
+  await bridge.stop([id]);
+  assert.equal((await delivery).ok, false, 'stop after acquisition must fence followup');
+  assert.deepEqual([messages, spoken, closed], [[], [], [id]]);
+  await bridge.dispose();
+}
+
+for (const method of ['create', 'resume']) {
+  const { bridge, host, send, closed, messages } = lifecycle();
+  const started = gate(), finish = gate();
+  if (method === 'resume') await bridge.stop([(await send()).sessionId]);
+  const start = host[method];
+  host[method] = async options => {
+    started.open(options.sessionId ?? options.resumeSessionId);
+    await finish.wait;
+    return start(options);
+  };
+  const first = send(), second = send();
+  const id = await started.wait;
+  const stop = bridge.stop([id]);
+  const teardown = bridge.dispose();
+  assert.equal(await Promise.race([stop.then(() => 'done'), new Promise(r => setImmediate(r, 'waiting'))]), 'waiting');
+  finish.open();
+  await Promise.all([stop, teardown]);
+  assert.equal((await first).ok || (await second).ok, false);
+  assert.equal(messages.length, method === 'resume' ? 1 : 0);
+  assert.deepEqual(closed, method === 'resume' ? [id, id] : [id]);
+}
+
+{
+  const { bridge, send, registry, closed } = lifecycle();
+  const attach = gate(), queued = gate();
+  registry.get('room').attachSession = id => { queued.open(id); return attach.wait; };
+  const delivery = send();
+  const id = await queued.wait;
+  registry.archivedSessionIds.push(id);
+  // Archive awaits stop inside the registry write queue, ahead of attachment.
+  await bridge.stop([id]);
+  attach.open();
+  assert.equal((await delivery).ok, false);
+  assert.deepEqual(closed, [id]);
+  assert.equal(bridge.list()[0].sessionId, null);
+  await bridge.dispose();
+}
+
+{
+  const { bridge, send, live, host, closed, messages, spoken } = lifecycle();
+  const { sessionId: id } = await send();
+  await bridge.stop([id]);
+  const borrowed = { session: { id }, followup() { messages.push(id); }, dispose: assert.fail, cancel: assert.fail };
+  live.set(id, borrowed);
+  const delivery = send();
+  await bridge.stop([id]);
+  assert.equal((await delivery).ok, false);
+  assert.deepEqual(messages, [id]);
+  assert.deepEqual(spoken, [id]);
+  assert.equal((await send()).ok, true);
+  await bridge.dispose();
+  assert.equal(host.get(id), borrowed);
+  assert.deepEqual(closed, [id]);
+}
+
+{
+  const { bridge, send, host, closed } = lifecycle();
+  const a = (await send()).sessionId, b = (await send('b')).sessionId;
+  const slow = gate();
+  host.release = id => { if (id === a) throw new Error('close failed'); return slow.wait; };
+  const batch = bridge.stop([a, b]);
+  const again = bridge.stop([b]);
+  const timeout = new Promise(resolve => setTimeout(resolve, 20, 'timeout'));
+  assert.equal(await Promise.race([batch.then(() => 'done', () => 'error'), timeout]), 'timeout');
+  assert.equal((await send('b')).ok, false);
+  const unloading = bridge.dispose();
+  slow.open();
+  await Promise.all([batch, again, unloading].map(result => assert.rejects(result, /close failed/)));
+  assert.deepEqual(closed.sort(), [a, b].sort());
+}
 
 await bridge1.dispose();
 await bridge2.dispose();

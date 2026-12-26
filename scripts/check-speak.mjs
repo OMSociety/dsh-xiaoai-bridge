@@ -568,6 +568,50 @@ await check('an ordinary line carries no degraded field at all', () => {
   assert.equal(h11.records[0].source, 'replyer');
 });
 
+await check('session stop waits for generation, drops its approval and leaves the other speaker alone', async () => {
+  let resolve, signal;
+  const h = harness({}, { generate: input => {
+    signal = input.signal;
+    return new Promise(done => { resolve = done; });
+  } });
+  h.autoSpeak.onUtterance({ sessionId: S1, text: 'first' });
+  h.autoSpeak.onUtterance({ sessionId: 'other', text: 'second' });
+  h.autoSpeak.onAssistantText(S1, 'draft');
+  h.autoSpeak.onTurnEnd(S1);
+  h.autoSpeak.onApprovalAsked(S1, {});
+  let done = false;
+  const stopped = h.autoSpeak.stop(S1).then(() => { done = true; });
+  await new Promise(setImmediate);
+  assert.ok(signal.aborted && !done);
+  assert.deepEqual(h.autoSpeak.snapshot().map(row => row.sessionId), ['other']);
+  resolve({ ok: true, text: 'too late' });
+  await stopped;
+  h.autoSpeak.onApprovalAsked(S1, {});
+  h.autoSpeak.onApprovalAsked('other', {});
+  await until(() => h.records.length === 1, 'unaffected approval');
+  assert.deepEqual(h.bridge.spoken, [DEFAULT_APPROVAL_TEXT]);
+  h.autoSpeak.onUtterance({ sessionId: S1, text: 'resumed' });
+  assert.equal(h.autoSpeak.snapshot().at(-1).history, 1);
+  await h.autoSpeak.dispose();
+});
+
+await check('a stopped proactive tool cannot retry while the bridge is starting', async () => {
+  const h = harness({ enabled: true, apiServerEnabled: true, speakFromAnySession: true });
+  let attempts = 0, finish;
+  const tool = createSpeakTool({ getConfig: () => h.cfg, autoSpeak: h.autoSpeak,
+    bridge: { playText: async () => { attempts++; return { ok: false, notSent: true }; } },
+    ensureBridge: () => new Promise(resolve => { finish = resolve; }),
+    sessions: { deviceForSession: () => null, primaryDevice: () => null }, revivePollMs: 1 });
+  const call = tool.execute({ text: 'test' }, { agent: { session: { id: S1 } } });
+  await until(() => !!finish, 'startup');
+  const stopped = h.autoSpeak.stop(S1);
+  finish({ ok: true });
+  await assert.rejects(call, { name: 'AbortError' });
+  await stopped;
+  assert.equal(attempts, 1);
+  assert.deepEqual(h.records, []);
+});
+
 await check('dispose drops a late reply, queued approval and later utterances', async () => {
   const h = harness();
   h.autoSpeak.onUtterance({ sessionId: S1 });

@@ -120,6 +120,18 @@ function spyLogger() {
         reject(err);
       });
     });
+    const before = notes.length;
+    const pending = new AbortController();
+    const cancelled = client.playText('pending', pending.signal);
+    pending.abort();
+    check('stop during credential lookup prevents dispatch', (await cancelled).notSent === true);
+    const sent = new AbortController();
+    const inflight = client.playText('in flight', sent.signal);
+    await new Promise(setImmediate);
+    sent.abort();
+    const outcome = await inflight;
+    check('stop cancels fetch without authorizing a retry or reporting a timeout',
+      !outcome.ok && !outcome.notSent && notes.length === before);
     const stalled = await client.health({ timeoutMs: 40 });
     check('a stalled request is a timeout', notes.at(-1)?.code === 'bridge-timeout');
     check('the timeout keeps its own wording', String(stalled.error).includes('请求超时'));

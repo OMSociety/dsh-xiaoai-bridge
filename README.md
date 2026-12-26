@@ -20,7 +20,7 @@
 
 ## 安装方式
 
-下面以 Windows PowerShell 为例。请先确认 DSH 能正常对话。当前源码适配 DSH `0.4.0-alpha.1`，安装还需要 Git、Node.js 20 或更新版本、pnpm、Python 3.12 或更新版本、uv 和 Rust 工具链。
+下面以 Windows PowerShell 为例。请先确认 DSH 能正常对话。当前源码适配 DSH `0.4.0-alpha.2`，安装还需要 Git、Node.js 20 或更新版本、pnpm、Python 3.12 或更新版本、uv 和 Rust 工具链。
 
 **1. 下载项目。** 把它放在准备长期使用的目录，装好后别移走。
 

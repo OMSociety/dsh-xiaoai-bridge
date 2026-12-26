@@ -180,7 +180,7 @@ function rawRequest({ port, head, chunks = [] }) {
 
 /** Route dependencies that answer every route this file exercises. */
 function makeDeps(overrides = {}) {
-  const calls = { deliver: [], utterance: [], notes: [], wipe: 0, update: [], mutate: [], logs: [] };
+  const calls = { deliver: [], notes: [], wipe: 0, update: [], mutate: [], logs: [] };
   const deps = {
     settings: {
       describe: () => [],
@@ -223,7 +223,6 @@ function makeDeps(overrides = {}) {
       info: (...args) => calls.logs.push(args.join(' ')),
       debug: (...args) => calls.logs.push(args.join(' ')),
     },
-    onUtterance: (params) => calls.utterance.push(params),
     onConfigWritten: () => ({ ok: true }),
     ...overrides,
   };
@@ -349,7 +348,6 @@ async function main() {
     eq(refused.status, 503, 'the refusal is 503 (nothing to compare against)');
     ok(refused.status !== 200, 'an unauthenticated utterance is never answered 200');
     eq(noToken.calls.deliver.length, 0, 'the session deliver function was NOT called');
-    eq(noToken.calls.utterance.length, 0, 'the utterance hook was NOT called either');
     ok(String(refused.json?.error ?? '').includes('no API token'), 'the body explains the missing credential');
     ok(String(refused.json?.error ?? '').includes('fail closed'), 'the body states the fail-closed semantics');
     ok(
@@ -404,8 +402,6 @@ async function main() {
       { host: 'host-1', name: '客厅', text: '把客厅的灯打开' },
       'deliver receives the trimmed text and the device fields',
     );
-    eq(guarded.calls.utterance.length, 1, 'the utterance hook fired once');
-    eq(guarded.calls.utterance[0]?.sessionId, 'sess-1', 'the utterance hook receives the session id');
     eq(accepted.json?.session_id, 'sess-1', 'the response reports the session id back to the bridge');
     eq(accepted.json?.reply, 'spoken', 'the response echoes the reply text the bridge sent');
 

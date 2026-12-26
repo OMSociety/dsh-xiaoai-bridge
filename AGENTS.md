@@ -53,7 +53,8 @@ profile 名以你的 DSH 安装为准；`uv` 不在 PATH 时用它的绝对路�
 ```
 
 - **找东西搜符号名，不要信行号**：`lib/client.js` 是手写产物。宿主半搜 `inject`、`ctx.inject(['webServer'], …)`、`DATA_DIR_NAME`、`reportHeldPorts`；浏览器半搜 `window.__ModuleLoader__.load({…})`、`BUNDLE_SLOT` / `BUNDLE_KEY`、`ctx.remote.models.catalog()`；端口搜 `SPEAKER_PORT`；诊断码表搜 `DIAGNOSTIC_CODES`。
-- 宿主基线为 DSH `0.4.0-alpha.1`。`lib/index.js` 注入 `tools`、`skills`、`settings`、`credentials`、`agents`；`webServer` 走 `ctx.inject(['webServer'], …)` 再 `mountHttp`。浏览器半在 `plugins.bundle.config` 用包名注册，接收 `view: 'page'`，自己管理草稿。服务键为 `remote:models`，调用仍写 `ctx.remote.models.catalog()`。
+- 宿主基线为 DSH `0.4.0-alpha.2`。`lib/index.js` 注入 `tools`、`skills`、`settings`、`credentials`、`agents`；`webServer` 走 `ctx.inject(['webServer'], …)` 再 `mountHttp`。浏览器半在 `plugins.bundle.config` 用包名注册，接收 `view: 'page'`，自己管理草稿。服务键为 `remote:models`，调用仍写 `ctx.remote.models.catalog()`。
+- `workspace/session-stop` 必须等待整批 `sessionIds` 的清理，只释放插件通过 `create` 或 `resume` 取得的句柄。停止不等于删除；`workspace/session-deleted` 只通知确认删除的子集。见[会话记录与历史](./docs/agents/change-contract.md#改会话记录与历史)。
 - `lib/session-target.js` 只为新会话选址：`sessionWorkspaceId`、`sessionDirectory`、`sessionCwd` 互斥，均为空时跟随注册表首项。Host 按 ID 取工作区，通过 `environments.mainDirectory(defaultEnvironmentId)` 取主目录；列表里的 `path` 是展示值。`lib/session.js` 恢复设备绑定不重新归组，实际归属取 `resolveBySession`。仅明确归档或宿主确认同一 ID 不存在才替换绑定。
 - `lib/bridge-credentials.js` 按操作解析凭据。只有托管器串行启动子进程时可以为明确未配置且可写的 API 凭据生成令牌；回调、状态查询和读取失败都不得触发写入。
 - 配置只有一个来源：`lib/config.js` 的 `DEFAULTS` + `CONFIG_SCHEMA`（Schemastery）。`<DSH_HOME>/xiaoai-bridge/config.py` 是 `lib/render-config.js` 用 `bridge/config.py` 当模板渲染出来的（原子写：临时文件 + `renameSync`），**不是**手改的对象。
